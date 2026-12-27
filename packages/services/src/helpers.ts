@@ -65,6 +65,27 @@ export async function getStoreSettings(client: Tx = prisma) {
   return settings
 }
 
+/** Année de travail active (configurée dans Paramètres). */
+export async function getActiveYear(client: Tx = prisma): Promise<number> {
+  const settings = await getStoreSettings(client)
+  return (settings as any).activeYear ?? currentYear()
+}
+
+/** Borne [start, end) couvrant une année civile complète. */
+export function yearBounds(year: number): { start: Date; end: Date } {
+  return { start: new Date(year, 0, 1), end: new Date(year + 1, 0, 1) }
+}
+
+/** Borne [start, end) couvrant un mois (month: 0-11). */
+export function monthBounds(year: number, month: number): { start: Date; end: Date } {
+  return { start: new Date(year, month, 1), end: new Date(year, month + 1, 1) }
+}
+
+/** Nouvelles règles 2027+ (clôture mensuelle, paiement ventes, etc.). */
+export function isYear2027Mode(year: number): boolean {
+  return year >= 2027
+}
+
 export async function getDefaultWarehouseId(client: Tx = prisma): Promise<string> {
   const settings = await getStoreSettings(client)
   if (settings.defaultWarehouseId) return settings.defaultWarehouseId

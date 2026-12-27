@@ -217,6 +217,7 @@ export const storeSettingsSchema = z.object({
   invoiceFooterText: z.string().optional().nullable(),
   logoUrl: z.string().optional().nullable(),
   defaultWarehouseId: z.string().optional().nullable(),
+  activeYear: z.coerce.number().int().min(2020).max(2100).default(2026),
 })
 
 export type AuthLoginInput = z.infer<typeof authLoginSchema>

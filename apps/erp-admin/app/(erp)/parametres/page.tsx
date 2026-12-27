@@ -81,8 +81,9 @@ export default async function SettingsPage() {
               <Input name="logoUrl" defaultValue={val(s?.logoUrl)} />
             </div>
             <div>
-              <Label>Texte de pied de page des factures</Label>
-              <Input name="invoiceFooterText" defaultValue={val(s?.invoiceFooterText)} />
+              <Label>Année de travail active</Label>
+              <Input name="activeYear" type="number" min={2020} max={2100} defaultValue={String((s as any)?.activeYear ?? new Date().getFullYear())} />
+              <p className="mt-1 text-xs text-white/40">Toutes les données (ventes, achats, métriques, clôtures) s'affichent pour cette année. À partir de 2027 : clôture mensuelle et suivi paiement ventes activés.</p>
             </div>
           </div>
           <div>

@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import { Plus, Eye, Search } from 'lucide-react'
 import { db } from '@elec/db'
+import { getActiveYear, yearBounds } from '@elec/services'
 import { PageHeader, Card, Badge, Table, THead, TR, TH, TD, Input, Button } from '@/components/ui'
 import { Pagination, PAGE_SIZE, pageNumber } from '@/components/ui/pagination'
 import { money, formatDate, STATUS_LABELS } from '@/lib/utils'
@@ -16,6 +17,9 @@ export default async function CreditNotesPage({
   const q = params.q
   const page = pageNumber(params.page)
 
+  const activeYear = await getActiveYear()
+  const y = yearBounds(activeYear)
+  const yearScope = { createdAt: { gte: y.start, lt: y.end } }
   const where = q
     ? {
         OR: [
@@ -24,11 +28,12 @@ export default async function CreditNotesPage({
         ],
       }
     : undefined
+  const scopedWhere = where ? { AND: [where, yearScope] } : yearScope
 
   const [total, notes] = await Promise.all([
-    db.creditNote.count({ where }),
+    db.creditNote.count({ where: scopedWhere }),
     db.creditNote.findMany({
-      where,
+      where: scopedWhere,
       include: { invoice: true, customer: true },
       orderBy: { createdAt: 'desc' },
       skip: (page - 1) * PAGE_SIZE,

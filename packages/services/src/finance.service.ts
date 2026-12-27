@@ -1,5 +1,6 @@
 import { db, InvoiceStatus, PurchaseInvoiceStatus, CreditNoteStatus, DeliveryNoteStatus } from '@elec/db'
 import { getExpenseSummary } from './expense.service'
+import { yearBounds } from './helpers'
 
 // ============================================================================
 // Finance — chiffres clés de l'onglet Finance
@@ -42,10 +43,22 @@ export const CASH_SALES_WITHOUT_INVOICE = {
  * TTC. Les articles sans coût de revient renseigné ne sont pas comptés, le
  * résultat indique alors que la marge est partielle.
  */
-export async function getCostOfGoodsTTC(): Promise<{ costTTC: number; missingCostLines: number }> {
+export async function getCostOfGoodsTTC(options?: { from?: Date; to?: Date }): Promise<{ costTTC: number; missingCostLines: number }> {
+  const dateScopeInvoice = options?.from || options?.to ? {
+    OR: [
+      { validatedAt: { ...(options?.from ? { gte: options.from } : {}), ...(options?.to ? { lt: options.to } : {}) } },
+      { validatedAt: null, issueDate: { ...(options?.from ? { gte: options.from } : {}), ...(options?.to ? { lt: options.to } : {}) } },
+    ],
+  } : {}
+  const dateScopeDelivery = options?.from || options?.to ? {
+    OR: [
+      { validatedAt: { ...(options?.from ? { gte: options.from } : {}), ...(options?.to ? { lt: options.to } : {}) } },
+      { validatedAt: null, issueDate: { ...(options?.from ? { gte: options.from } : {}), ...(options?.to ? { lt: options.to } : {}) } },
+    ],
+  } : {}
   const [invoiceLines, cashLines] = await Promise.all([
     db.invoiceItem.findMany({
-      where: { invoice: { status: { in: [...REVENUE_STATUSES] } } },
+      where: { invoice: { status: { in: [...REVENUE_STATUSES] }, ...dateScopeInvoice } },
       select: {
         quantity: true,
         lineTTC: true,
@@ -54,7 +67,7 @@ export async function getCostOfGoodsTTC(): Promise<{ costTTC: number; missingCos
       },
     }),
     db.deliveryNoteItem.findMany({
-      where: { deliveryNote: CASH_SALES_WITHOUT_INVOICE },
+      where: { deliveryNote: { ...CASH_SALES_WITHOUT_INVOICE, ...dateScopeDelivery } },
       select: {
         quantity: true,
         lineTTC: true,
@@ -111,26 +124,35 @@ export async function getFinanceSummary(options?: {
   months?: number
   from?: Date
   to?: Date
+  year?: number
+  paidOnly?: boolean
 }): Promise<FinanceSummary> {
+  const yearScope = options?.year ? yearBounds(options.year) : null
+  const from = options?.from ?? yearScope?.start
+  const to = options?.to ?? yearScope?.end
+  options = { ...options, from, to }
   const dateScopeInvoice = options?.from || options?.to ? {
     OR: [
-      { validatedAt: { ...(options?.from ? { gte: options.from } : {}), ...(options?.to ? { lte: options.to } : {}) } },
-      { validatedAt: null, issueDate: { ...(options?.from ? { gte: options.from } : {}), ...(options?.to ? { lte: options.to } : {}) } },
+      { validatedAt: { ...(options?.from ? { gte: options.from } : {}), ...(options?.to ? { lt: options.to } : {}) } },
+      { validatedAt: null, issueDate: { ...(options?.from ? { gte: options.from } : {}), ...(options?.to ? { lt: options.to } : {}) } },
     ],
   } : {}
 
   const dateScopeDelivery = options?.from || options?.to ? {
     OR: [
-      { validatedAt: { ...(options?.from ? { gte: options.from } : {}), ...(options?.to ? { lte: options.to } : {}) } },
-      { validatedAt: null, issueDate: { ...(options?.from ? { gte: options.from } : {}), ...(options?.to ? { lte: options.to } : {}) } },
+      { validatedAt: { ...(options?.from ? { gte: options.from } : {}), ...(options?.to ? { lt: options.to } : {}) } },
+      { validatedAt: null, issueDate: { ...(options?.from ? { gte: options.from } : {}), ...(options?.to ? { lt: options.to } : {}) } },
     ],
   } : {}
 
   const dateScopePurchase = options?.from || options?.to ? {
     OR: [
-      { receivedAt: { ...(options?.from ? { gte: options.from } : {}), ...(options?.to ? { lte: options.to } : {}) } },
-      { receivedAt: null, issueDate: { ...(options?.from ? { gte: options.from } : {}), ...(options?.to ? { lte: options.to } : {}) } },
+      { receivedAt: { ...(options?.from ? { gte: options.from } : {}), ...(options?.to ? { lt: options.to } : {}) } },
+      { receivedAt: null, issueDate: { ...(options?.from ? { gte: options.from } : {}), ...(options?.to ? { lt: options.to } : {}) } },
     ],
+  } : {}
+  const dateScopeCredit = options?.from || options?.to ? {
+    createdAt: { ...(options?.from ? { gte: options.from } : {}), ...(options?.to ? { lt: options.to } : {}) },
   } : {}
 
   const [invoices, cashSales, creditNotes, purchaseInvoices, expenseSummary, cost] = await Promise.all([
@@ -140,20 +162,21 @@ export async function getFinanceSummary(options?: {
     }),
     db.deliveryNote.findMany({
       where: { ...CASH_SALES_WITHOUT_INVOICE, ...dateScopeDelivery },
-      select: { totalTTC: true, validatedAt: true, issueDate: true },
+      select: { totalTTC: true, paidAmount: true, validatedAt: true, issueDate: true },
     }),
-    db.creditNote.findMany({ where: { status: CreditNoteStatus.VALIDATED, ...(options?.from || options?.to ? { createdAt: { ...(options?.from ? { gte: options.from } : {}), ...(options?.to ? { lte: options.to } : {}) } } : {}) } }),
+    db.creditNote.findMany({ where: { status: CreditNoteStatus.VALIDATED, ...dateScopeCredit } }),
     db.purchaseInvoice.findMany({ where: { status: PurchaseInvoiceStatus.VALIDATED, ...dateScopePurchase } }),
     getExpenseSummary({ from: options?.from, to: options?.to }),
-    getCostOfGoodsTTC(),
+    getCostOfGoodsTTC({ from: options?.from, to: options?.to }),
   ])
 
+  const saleAmount = (t: unknown, paid: unknown) => (options?.paidOnly ? Number(paid ?? 0) : Number(t ?? 0))
   const revenueTTC =
-    invoices.reduce((s, i) => s + Number(i.totalTTC), 0) +
-    cashSales.reduce((s, p) => s + Number(p.totalTTC), 0)
+    invoices.reduce((s, i) => s + saleAmount(i.totalTTC, i.paidAmount), 0) +
+    cashSales.reduce((s, p) => s + saleAmount(p.totalTTC, (p as any).paidAmount), 0)
   const collectedTTC =
     invoices.reduce((s, i) => s + Number(i.paidAmount), 0) +
-    cashSales.reduce((s, p) => s + Number(p.totalTTC), 0)
+    cashSales.reduce((s, p) => s + Number((p as any).paidAmount ?? p.totalTTC), 0)
 
   const purchasesTTC = purchaseInvoices.reduce((s, p) => s + Number(p.totalTTC), 0)
   const creditsTTC = creditNotes.reduce((s, n) => s + Number(n.totalTTC), 0)
@@ -165,7 +188,7 @@ export async function getFinanceSummary(options?: {
   // Série mensuelle : factures datées d'émission, BL datés de validation.
   const months = options?.months ?? 6
   const monthKeys: Array<{ key: string; label: string }> = []
-  const now = new Date()
+  const now = options?.to ? new Date(options.to.getFullYear(), options.to.getMonth(), 1) : new Date()
   for (let i = months - 1; i >= 0; i--) {
     const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
     monthKeys.push({
@@ -179,8 +202,8 @@ export async function getFinanceSummary(options?: {
     const key = `${date.getFullYear()}-${date.getMonth()}`
     if (monthlyMap.has(key)) monthlyMap.set(key, (monthlyMap.get(key) ?? 0) + Number(total))
   }
-  for (const inv of invoices) addMonth(inv.totalTTC, inv.validatedAt ?? inv.issueDate)
-  for (const sale of cashSales) addMonth(sale.totalTTC, sale.validatedAt ?? sale.issueDate)
+  for (const inv of invoices) addMonth(saleAmount(inv.totalTTC, inv.paidAmount), inv.validatedAt ?? inv.issueDate)
+  for (const sale of cashSales) addMonth(saleAmount(sale.totalTTC, (sale as any).paidAmount), sale.validatedAt ?? sale.issueDate)
   const monthly = monthKeys.map((m) => ({ month: m.label, revenue: round3(monthlyMap.get(m.key) ?? 0) }))
 
   // Meilleurs clients : les ventes en caisse sans facture n'ont pas de client
@@ -244,7 +267,7 @@ export interface WeeklySalesGain {
  * Les articles sans coût de revient renseigné ne sont pas comptés : le champ
  * `missingCostLines` permet de signaler que le gain est alors partiel.
  */
-export async function getSalesGainBetween(from: Date, to: Date): Promise<WeeklySalesGain> {
+export async function getSalesGainBetween(from: Date, to: Date, options?: { paidOnly?: boolean }): Promise<WeeklySalesGain> {
   const dateScope = {
     OR: [
       { validatedAt: { gte: from, lt: to } },
@@ -255,11 +278,11 @@ export async function getSalesGainBetween(from: Date, to: Date): Promise<WeeklyS
   const [invoices, cashSales, invoiceLines, cashLines] = await Promise.all([
     db.invoice.findMany({
       where: { status: { in: [...REVENUE_STATUSES] }, ...dateScope },
-      select: { totalTTC: true },
+      select: { totalTTC: true, paidAmount: true },
     }),
     db.deliveryNote.findMany({
       where: { ...CASH_SALES_WITHOUT_INVOICE, ...dateScope },
-      select: { totalTTC: true },
+      select: { totalTTC: true, paidAmount: true, paymentStatus: true },
     }),
     db.invoiceItem.findMany({
       where: { invoice: { status: { in: [...REVENUE_STATUSES] }, ...dateScope } },
@@ -271,9 +294,10 @@ export async function getSalesGainBetween(from: Date, to: Date): Promise<WeeklyS
     }),
   ])
 
+  const saleAmount = (s: any) => (options?.paidOnly ? Number((s as any).paidAmount ?? 0) : Number(s.totalTTC))
   const revenueTTC = round3(
-    invoices.reduce((s, i) => s + Number(i.totalTTC), 0) +
-      cashSales.reduce((s, p) => s + Number(p.totalTTC), 0),
+    invoices.reduce((s, i) => s + saleAmount(i), 0) +
+      cashSales.reduce((s, p) => s + saleAmount(p), 0),
   )
 
   let costTTC = 0

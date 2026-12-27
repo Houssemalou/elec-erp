@@ -1,14 +1,27 @@
 import Link from 'next/link'
-import { Eye, Search } from 'lucide-react'
+import { Eye, Search, Calendar } from 'lucide-react'
 import { db } from '@elec/db'
-import { weekStartOf } from '@elec/services'
+import { getActiveYear, isYear2027Mode, monthBounds, weekStartOf } from '@elec/services'
 import { PageHeader, Card, Badge, Table, THead, TR, TH, TD, Input } from '@/components/ui'
 import { Pagination, PAGE_SIZE, pageNumber } from '@/components/ui/pagination'
 import { EditSaleDiscount } from '@/components/pos/edit-sale-discount'
-import { updatePosSaleDiscountAction } from '@/lib/actions/erp'
+import { EditSalePayment } from '@/components/pos/edit-sale-payment'
+import { updatePosSaleDiscountAction, updatePosSalePaymentAction } from '@/lib/actions/erp'
 import { money, formatDate, dateInputValue, parseDateInput } from '@/lib/utils'
 
 export const dynamic = 'force-dynamic'
+
+const PAYMENT_STATUS_LABELS: Record<string, string> = {
+  UNPAID: 'Non payé',
+  PARTIALLY_PAID: 'Partiellement payé',
+  PAID: 'Totalement payé',
+}
+
+const PAYMENT_STATUS_TONES: Record<string, 'red' | 'amber' | 'green'> = {
+  UNPAID: 'red',
+  PARTIALLY_PAID: 'amber',
+  PAID: 'green',
+}
 
 function extractPayment(notes: string | null): { label: string; tone: 'green' | 'blue' | 'slate' } {
   if (!notes) return { label: '—', tone: 'slate' }
@@ -17,11 +30,6 @@ function extractPayment(notes: string | null): { label: string; tone: 'green' | 
   return { label: notes.slice(0, 30), tone: 'slate' }
 }
 
-/**
- * Coût de revient TTC d'une vente : somme des coûts d'achat (HT en base) des
- * articles, ramenés en TTC au taux de TVA de la ligne. `missing` compte les
- * lignes sans prix de revient pour signaler un montant partiel.
- */
 function saleCostOfGoodsTTC(
   items: { quantity: unknown; product: { costPrice: unknown } | null; taxRate: { rate: unknown } }[],
 ): { costTTC: number; missing: number } {
@@ -38,10 +46,6 @@ function saleCostOfGoodsTTC(
   return { costTTC: Math.round(costTTC * 1000) / 1000, missing }
 }
 
-/**
- * Remise TTC consentie sur une vente = somme des lignes brutes − total TTC payé
- * (la remise POS s'applique sur le TTC affiché). Bornée à 0.
- */
 function saleDiscountTTC(items: { lineTTC: unknown }[], totalTTC: unknown): number {
   const grossTTC = items.reduce((s, i) => s + Number(i.lineTTC), 0)
   const discount = grossTTC - Number(totalTTC)
@@ -51,28 +55,65 @@ function saleDiscountTTC(items: { lineTTC: unknown }[], totalTTC: unknown): numb
 export default async function VentesCaissePage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string; page?: string; semaine?: string }>
+  searchParams: Promise<{ q?: string; page?: string; semaine?: string; mois?: string }>
 }) {
   const params = await searchParams
   const q = params.q
   const page = pageNumber(params.page)
+  const activeYear = await getActiveYear()
+  const is2027 = isYear2027Mode(activeYear)
 
-  const monday = params.semaine ? weekStartOf(parseDateInput(params.semaine)) : null
-  const weekEnd = monday ? new Date(monday.getTime() + 7 * 86400000) : null
-  const semaineParam = monday ? dateInputValue(monday) : undefined
+  // Toutes les ventes affichées appartiennent à l'année active.
+  const yearStart = new Date(activeYear, 0, 1)
+  const yearEnd = new Date(activeYear + 1, 0, 1)
 
-  const where = { source: 'POS' as const }
-  if (monday && weekEnd) Object.assign(where, { issueDate: { gte: monday, lt: weekEnd } })
+  let periodStart: Date | null = null
+  let periodEnd: Date | null = null
+  let moisParam: string | undefined
+  let semaineParam: string | undefined
+
+  if (is2027) {
+    if (params.mois && /^\d{4}-\d{2}$/.test(params.mois)) {
+      const y = Number(params.mois.slice(0, 4))
+      const m = Number(params.mois.slice(5, 7))
+      const b = monthBounds(y, m - 1)
+      periodStart = b.start
+      periodEnd = b.end
+      moisParam = params.mois
+    } else if (params.semaine) {
+      const monday = weekStartOf(parseDateInput(params.semaine))
+      periodStart = monday
+      periodEnd = new Date(monday.getTime() + 7 * 86400000)
+      semaineParam = dateInputValue(monday)
+    }
+  } else if (params.semaine) {
+    const monday = weekStartOf(parseDateInput(params.semaine))
+    periodStart = monday
+    periodEnd = new Date(monday.getTime() + 7 * 86400000)
+    semaineParam = dateInputValue(monday)
+  }
+
+  const where: Record<string, unknown> = { source: 'POS', issueDate: { gte: yearStart, lt: yearEnd } }
+  if (periodStart && periodEnd) Object.assign(where, { issueDate: { gte: periodStart, lt: periodEnd } })
   if (q) {
     Object.assign(where, {
       OR: [
-        { number: { contains: q, mode: 'insensitive' as const } },
-        { customer: { OR: [{ firstName: { contains: q, mode: 'insensitive' as const } }, { lastName: { contains: q, mode: 'insensitive' as const } }] } },
+        { number: { contains: q, mode: 'insensitive' } },
+        { customer: { OR: [{ firstName: { contains: q, mode: 'insensitive' } }, { lastName: { contains: q, mode: 'insensitive' } }] } },
       ],
     })
   }
 
-  const [total, sales, weekAgg, weekItems] = await Promise.all([
+  const periodWhere = {
+    source: 'POS' as const,
+    status: { not: 'CANCELLED' as const },
+    issueDate: {
+      gte: periodStart && periodEnd ? periodStart : yearStart,
+      lt: periodStart && periodEnd ? periodEnd : yearEnd,
+    },
+  }
+
+  const [total, sales, periodAgg, periodItems] = await Promise.all([
     db.deliveryNote.count({ where }),
     db.deliveryNote.findMany({
       where,
@@ -92,87 +133,108 @@ export default async function VentesCaissePage({
       skip: (page - 1) * PAGE_SIZE,
       take: PAGE_SIZE,
     }),
-    monday && weekEnd
-      ? db.deliveryNote.aggregate({
-          where: { source: 'POS', status: { not: 'CANCELLED' }, issueDate: { gte: monday, lt: weekEnd } },
-          _sum: { totalTTC: true },
-          _count: { _all: true },
-        })
-      : Promise.resolve(null),
-    monday && weekEnd
-      ? db.deliveryNoteItem.findMany({
-          where: { deliveryNote: { source: 'POS', status: { not: 'CANCELLED' }, issueDate: { gte: monday, lt: weekEnd } } },
-          select: { quantity: true, product: { select: { costPrice: true } }, taxRate: { select: { rate: true } } },
-        })
-      : Promise.resolve([]),
+    db.deliveryNote.aggregate({
+      where: periodWhere,
+      _sum: { totalTTC: true, paidAmount: true },
+      _count: { _all: true },
+    }),
+    db.deliveryNoteItem.findMany({
+      where: { deliveryNote: periodWhere },
+      select: { quantity: true, product: { select: { costPrice: true } }, taxRate: { select: { rate: true } } },
+    }),
   ])
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
   const anyMissingCost = sales.some((sale) => saleCostOfGoodsTTC(sale.items).missing > 0)
 
-  // GAIN de la semaine = CA TTC − prix de revient TTC des articles vendus.
-  const weekRevenue = Number(weekAgg?._sum.totalTTC ?? 0)
-  const weekCost = saleCostOfGoodsTTC(weekItems)
-  const weekGainTTC = Math.round((weekRevenue - weekCost.costTTC) * 1000) / 1000
+  // À partir de 2027, CA et gain TTC reflètent les encaissements réels.
+  const periodRevenue = Number(is2027 ? periodAgg._sum.paidAmount ?? 0 : periodAgg._sum.totalTTC ?? 0)
+  const periodCost = saleCostOfGoodsTTC(periodItems)
+  const periodGainTTC = Math.round((periodRevenue - periodCost.costTTC) * 1000) / 1000
 
-  const thisMonday = weekStartOf(new Date())
+  const now = new Date()
+  const thisMonday = weekStartOf(now)
   const prevMonday = new Date(thisMonday.getTime() - 7 * 86400000)
+  const currentMonth = `${activeYear}-${String(now.getMonth() + 1).padStart(2, '0')}`
+  const prevDate = new Date(now.getFullYear(), now.getMonth() - 1, 1)
+  const prevMonth = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`
   const qSuffix = q ? `&q=${encodeURIComponent(q)}` : ''
+
+  const periodLabel = is2027
+    ? moisParam
+      ? `Mois de ${new Date(Number(moisParam.slice(0, 4)), Number(moisParam.slice(5, 7)) - 1, 1).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })}`
+      : semaineParam
+        ? `Semaine du ${formatDate(periodStart!)} au ${formatDate(new Date(periodEnd!.getTime() - 86400000))}`
+        : `Année ${activeYear}`
+    : semaineParam
+      ? `Semaine du ${formatDate(periodStart!)} au ${formatDate(new Date(periodEnd!.getTime() - 86400000))}`
+      : `Année ${activeYear}`
 
   return (
     <div>
-      <PageHeader title="Ventes en caisse" description={`${total} vente${total > 1 ? 's' : ''}`} />
+      <PageHeader
+        title="Ventes en caisse"
+        description={`${total} vente${total > 1 ? 's' : ''} · Année ${activeYear}`}
+      />
       <Card>
         <form className="flex flex-wrap items-end gap-3 border-b border-[#2A2A2A] p-4">
           <div className="relative max-w-md flex-1">
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-white/40" />
-            <Input name="q" defaultValue={q} placeholder="N° de bon, client…" className="pl-9" />
+            <Input name="q" defaultValue={q} placeholder="N° BL, client…" className="pl-9" />
           </div>
-          <div>
-            <label htmlFor="semaine" className="mb-1 block text-xs text-white/50">
-              Semaine (mardi)
-            </label>
-            <Input id="semaine" name="semaine" type="date" defaultValue={semaineParam} className="w-40" />
-          </div>
+          {is2027 ? (
+            <div>
+              <label htmlFor="mois" className="mb-1 block text-xs text-white/50">Mois</label>
+              <Input id="mois" name="mois" type="month" defaultValue={moisParam ?? ''} className="w-44" />
+            </div>
+          ) : (
+            <div>
+              <label htmlFor="semaine" className="mb-1 block text-xs text-white/50">Semaine (mardi)</label>
+              <Input id="semaine" name="semaine" type="date" defaultValue={semaineParam} className="w-40" />
+            </div>
+          )}
           <button type="submit" className="rounded-lg border border-[#2A2A2A] bg-[#151515] px-4 py-2 text-sm font-medium text-white/70 hover:bg-[#1A1A1A]">
             Filtrer
           </button>
           <div className="flex items-center gap-3 text-xs text-white/50">
-            <Link href={`?semaine=${dateInputValue(thisMonday)}${qSuffix}`} className="hover:text-white">
-              Cette semaine
-            </Link>
-            <Link href={`?semaine=${dateInputValue(prevMonday)}${qSuffix}`} className="hover:text-white">
-              Semaine passée
-            </Link>
-            <Link href={q ? `?q=${encodeURIComponent(q)}` : '?'} className="hover:text-white">
-              Tout
-            </Link>
+            {is2027 ? (
+              <>
+                <Link href={`?mois=${currentMonth}${qSuffix}`} className="hover:text-white">Ce mois</Link>
+                <Link href={`?mois=${prevMonth}${qSuffix}`} className="hover:text-white">Mois précédent</Link>
+              </>
+            ) : (
+              <>
+                <Link href={`?semaine=${dateInputValue(thisMonday)}${qSuffix}`} className="hover:text-white">Cette semaine</Link>
+                <Link href={`?semaine=${dateInputValue(prevMonday)}${qSuffix}`} className="hover:text-white">Semaine passée</Link>
+              </>
+            )}
+            <Link href={q ? `?q=${encodeURIComponent(q)}` : '?'} className="hover:text-white">Tout</Link>
           </div>
         </form>
-        {monday && weekEnd ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2A2A2A] bg-[#151515] px-4 py-3 text-sm">
-            <span className="text-white/60">
-              Semaine du {formatDate(monday)} au {formatDate(new Date(weekEnd.getTime() - 86400000))}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2A2A2A] bg-[#151515] px-4 py-3 text-sm">
+          <span className="flex items-center gap-2 text-white/60">
+            <Calendar className="h-4 w-4 text-white/40" /> {periodLabel}
+          </span>
+          <span className="text-white/60">
+            {periodAgg._count._all ?? 0} vente{(periodAgg._count._all ?? 0) > 1 ? 's' : ''} ·{' '}
+            {is2027 ? 'CA encaissé TTC' : 'CA TTC'}{' '}
+            <span className="font-semibold text-white">{money(periodRevenue)}</span>
+          </span>
+          <span className="text-white/60">
+            Gain TTC{' '}
+            <span className={`font-semibold ${periodGainTTC >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+              {money(periodGainTTC)}
+              {periodCost.missing > 0 ? <span className="text-amber-400"> *</span> : null}
             </span>
-            <span className="text-white/60">
-              {weekAgg?._count._all ?? 0} vente{(weekAgg?._count._all ?? 0) > 1 ? 's' : ''} • CA TTC{' '}
-              <span className="font-semibold text-white">{money(weekRevenue)}</span>
-            </span>
-            <span className="text-white/60">
-              Gain TTC{' '}
-              <span className={`font-semibold ${weekGainTTC >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                {money(weekGainTTC)}
-                {weekCost.missing > 0 ? <span className="text-amber-400"> *</span> : null}
-              </span>
-            </span>
-          </div>
-        ) : null}
+          </span>
+        </div>
         <Table>
           <THead>
             <TR>
               <TH>N° BL</TH>
               <TH>Date</TH>
               <TH>Client</TH>
-              <TH>Paiement</TH>
+              <TH>{is2027 ? 'Statut paiement' : 'Paiement'}</TH>
+              {is2027 ? <TH className="text-right">Encaissé TTC</TH> : null}
               <TH className="text-right">HT</TH>
               <TH className="text-right">TVA</TH>
               <TH className="text-right">Remise TTC</TH>
@@ -195,14 +257,28 @@ export default async function VentesCaissePage({
               const marginTTC = Math.round((Number(sale.totalTTC) - costTTC) * 1000) / 1000
               const discountTTC = saleDiscountTTC(sale.items, sale.totalTTC)
               const grossTTC = Math.round(sale.items.reduce((s, i) => s + Number(i.lineTTC), 0) * 1000) / 1000
+              const paidAmount = Number((sale as any).paidAmount ?? 0)
+              const paymentStatus = String((sale as any).paymentStatus ?? 'PAID')
               return (
                 <TR key={sale.id} className={cancelled ? 'opacity-50' : undefined}>
                   <TD className="font-mono text-xs font-medium text-white/70">{sale.number}</TD>
                   <TD>{formatDate(sale.issueDate)}</TD>
                   <TD className="font-medium text-white">{customerName ?? <span className="text-white/40">—</span>}</TD>
                   <TD>
-                    <Badge tone={pay.tone}>{pay.label}</Badge>
+                    {is2027 ? (
+                      <EditSalePayment
+                        saleId={sale.id}
+                        totalTTC={Number(sale.totalTTC)}
+                        paidAmount={paidAmount}
+                        paymentStatus={paymentStatus}
+                        disabled={cancelled}
+                        action={updatePosSalePaymentAction}
+                      />
+                    ) : (
+                      <Badge tone={pay.tone}>{pay.label}</Badge>
+                    )}
                   </TD>
+                  {is2027 ? <TD className="text-right font-semibold text-emerald-400">{money(paidAmount)}</TD> : null}
                   <TD className="text-right">{money(sale.totalHT)}</TD>
                   <TD className="text-right">{money(sale.totalTVA)}</TD>
                   <TD className="text-right">
@@ -250,7 +326,7 @@ export default async function VentesCaissePage({
             })}
             {sales.length === 0 ? (
               <TR>
-                <TD colSpan={13} className="py-12 text-center text-white/40">Aucune vente en caisse</TD>
+                <TD colSpan={14} className="py-12 text-center text-white/40">Aucune vente en caisse pour {activeYear}</TD>
               </TR>
             ) : null}
           </tbody>
@@ -260,7 +336,7 @@ export default async function VentesCaissePage({
             * Prix de revient partiel : certains articles n&apos;ont pas de coût d&apos;achat renseigné.
           </p>
         ) : null}
-        <Pagination page={page} totalPages={totalPages} total={total} params={{ q, semaine: semaineParam }} />
+        <Pagination page={page} totalPages={totalPages} total={total} params={{ q, semaine: semaineParam, mois: moisParam }} />
       </Card>
     </div>
   )

@@ -15,9 +15,15 @@ import {
   weeklyGain,
   weeklyMargin,
   weekStartOf,
+  monthStartOf,
+  previousPeriodStart,
+  periodEndOf,
   getSalesGainBetween,
   getExpensesTotalBetween,
   getWeeklyOpeningCash,
+  getPurchasesTotalBetween,
+  getActiveYear,
+  isYear2027Mode,
 } from '@elec/services'
 import { money, formatDate, dateInputValue, parseDateInput } from '@/lib/utils'
 
@@ -26,24 +32,30 @@ export const dynamic = 'force-dynamic'
 export default async function CloturesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ semaine?: string }>
+  searchParams: Promise<{ periode?: string; semaine?: string }>
 }) {
   const params = await searchParams
-
-  // La semaine demandée, ou la semaine dernière (celle qui est close quand on
-  // travaille en début de semaine).
-  const latestMonday = weekStartOf(new Date(Date.now() - 7 * 86400000))
-  const reference = params.semaine ? parseDateInput(params.semaine) : latestMonday
-  const [current, history] = await Promise.all([getWeeklyClosingByWeek(reference), listWeeklyClosings()])
-  const weekStart = current?.weekStart ?? weekStartOf(reference)
-  const weekEnd = new Date(weekStart.getTime() + 6 * 86400000)
-  // Les valeurs automatiques couvrent la semaine entière (fin exclue), comme
-  // les ventes : dépenses du module Dépenses et report de caisse précédent.
-  const autoEnd = new Date(weekStart.getTime() + 7 * 86400000)
-  const [autoGain, autoExpensesTTC, autoOpeningCashTTC] = await Promise.all([
-    getSalesGainBetween(weekStart, autoEnd),
-    getExpensesTotalBetween(weekStart, autoEnd),
-    getWeeklyOpeningCash(weekStart),
+  const activeYear = await getActiveYear()
+  const monthly = isYear2027Mode(activeYear)
+  const now = new Date()
+  const latestPeriod = monthly
+    ? monthStartOf(new Date(activeYear, Math.max(0, now.getFullYear() === activeYear ? now.getMonth() - 1 : 0), 1))
+    : weekStartOf(new Date(Date.now() - 7 * 86400000))
+  const paramValue = params.periode ?? params.semaine
+  const reference = paramValue ? parseDateInput(paramValue) : latestPeriod
+  const periodStart = monthly ? monthStartOf(reference) : weekStartOf(reference)
+  const periodEnd = periodEndOf(periodStart, monthly)
+  const [current, history] = await Promise.all([
+    getWeeklyClosingByWeek(periodStart, monthly),
+    listWeeklyClosings(26, activeYear),
+  ])
+  const start = current?.weekStart ?? periodStart
+  const end = periodEndOf(start, monthly)
+  const [autoGain, autoExpensesTTC, autoOpeningCashTTC, autoPurchasesTTC] = await Promise.all([
+    getSalesGainBetween(start, end, { paidOnly: monthly }),
+    getExpensesTotalBetween(start, end),
+    getWeeklyOpeningCash(start, monthly),
+    monthly ? getPurchasesTotalBetween(start, end) : Promise.resolve(Number(current?.purchasesTTC ?? 0)),
   ])
 
   const gain = current
@@ -61,24 +73,41 @@ export default async function CloturesPage({
         costOfGoodsTTC: Number(current.costOfGoodsTTC),
       })
     : 0
+  const periodLabel = monthly
+    ? start.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })
+    : `Semaine du ${formatDate(start)} au ${formatDate(new Date(end.getTime() - 86400000))}`
+  const prevPeriod = previousPeriodStart(start, monthly)
+  const nextHref = `/clotures?periode=${dateInputValue(latestPeriod)}`
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Clôtures hebdomadaires"
-        description="Saisissez le bilan de chaque semaine, puis clôturez-la. Les dépenses et le report de caisse sont calculés automatiquement."
+        title={monthly ? 'Clôtures mensuelles' : 'Clôtures hebdomadaires'}
+        description={
+          monthly
+            ? `Saisissez le bilan de chaque mois de ${activeYear}, puis clôturez-le. Les achats validés, dépenses et le report de caisse sont calculés automatiquement.`
+            : `Saisissez le bilan de chaque semaine de ${activeYear}, puis clôturez-la. Les dépenses et le report de caisse sont calculés automatiquement.`
+        }
       />
 
       <Card>
         <CardHeader
-          title="D'après les ventes de la semaine"
+          title={monthly ? "D'après les encaissements du mois" : "D'après les ventes de la semaine"}
           subtitle="Calculé automatiquement — valeurs proposées par défaut, modifiables dans le formulaire ci-dessous"
         />
         <div className="space-y-2 p-5 text-sm">
           <div className="flex items-center justify-between">
-            <span className="text-white/50">Chiffre d&apos;affaires TTC de la semaine</span>
+            <span className="text-white/50">
+              {monthly ? "Chiffre d'affaires encaissé TTC du mois" : "Chiffre d'affaires TTC de la semaine"}
+            </span>
             <span className="font-semibold text-white">{money(autoGain.revenueTTC)}</span>
           </div>
+          {monthly ? (
+            <div className="flex items-center justify-between">
+              <span className="text-white/50">Achats validés TTC du mois</span>
+              <span className="font-semibold text-red-400">− {money(autoPurchasesTTC)}</span>
+            </div>
+          ) : null}
           <div className="flex items-center justify-between">
             <span className="text-white/50">Coût d&apos;achat TTC des articles vendus</span>
             <span className="font-semibold text-red-400">− {money(autoGain.costOfGoodsTTC)}</span>
@@ -109,14 +138,11 @@ export default async function CloturesPage({
         <div className="lg:col-span-2">
           <Card>
             <CardHeader
-              title={`Semaine du ${formatDate(weekStart)} au ${formatDate(weekEnd)}`}
-              subtitle="Montants en TTC — dépenses et report de caisse calculés automatiquement"
+              title={periodLabel}
+              subtitle="Montants en TTC — achats, dépenses et report de caisse calculés automatiquement"
               action={
-                <Link
-                  href={`/clotures?semaine=${dateInputValue(latestMonday)}`}
-                  className="text-xs text-white/50 hover:text-white"
-                >
-                  Semaine précédente
+                <Link href={nextHref} className="text-xs text-white/50 hover:text-white">
+                  {monthly ? 'Mois précédent par défaut' : 'Semaine précédente'}
                 </Link>
               }
             />
@@ -125,7 +151,7 @@ export default async function CloturesPage({
                 <div className="space-y-4">
                   <div className="flex items-center gap-2 rounded-lg bg-emerald-500/10 px-4 py-3 text-sm text-emerald-400">
                     <Lock className="h-4 w-4" />
-                    Semaine clôturée le {formatDate(current.closedAt)} — rouvrez-la pour corriger les montants.
+                    {monthly ? 'Mois' : 'Semaine'} clôturé le {formatDate(current.closedAt)} — rouvrez-le pour corriger les montants.
                   </div>
                   <dl className="grid gap-3 text-sm sm:grid-cols-2">
                     {[
@@ -158,10 +184,10 @@ export default async function CloturesPage({
                   {current.notes ? <p className="text-sm text-white/60">{current.notes}</p> : null}
                   <ActionButton
                     action={reopenWeeklyClosingAction.bind(null, current.id)}
-                    label="Rouvrir la semaine"
+                    label={monthly ? 'Rouvrir le mois' : 'Rouvrir la semaine'}
                     variant="outline"
-                    confirm="La semaine sera déverrouillée et les montants pourront être corrigés. Continuer ?"
-                    confirmTitle="Rouvrir la semaine"
+                    confirm={`Le ${monthly ? 'mois' : 'semaine'} sera déverrouillé et les montants pourront être corrigés. Continuer ?`}
+                    confirmTitle={monthly ? 'Rouvrir le mois' : 'Rouvrir la semaine'}
                   />
                 </div>
               ) : (
@@ -180,8 +206,10 @@ export default async function CloturesPage({
                         }
                       : null
                   }
+                  monthly={monthly}
                   auto={{
                     revenueTTC: autoGain.revenueTTC,
+                    purchasesTTC: autoPurchasesTTC,
                     costOfGoodsTTC: autoGain.costOfGoodsTTC,
                     expensesTTC: autoExpensesTTC,
                     openingCashTTC: autoOpeningCashTTC,
@@ -191,7 +219,7 @@ export default async function CloturesPage({
                   action={saveWeeklyClosingAction}
                   closeAction={closeWeeklyClosingAction}
                   reopenAction={reopenWeeklyClosingAction}
-                  defaultWeekStart={weekStart}
+                  defaultWeekStart={start}
                 />
               )}
             </div>
@@ -199,7 +227,7 @@ export default async function CloturesPage({
         </div>
 
         <Card>
-          <CardHeader title="Historique" subtitle="Semaines clôturées et ouvertes" />
+          <CardHeader title="Historique" subtitle={monthly ? `Mois de ${activeYear}` : `Semaines de ${activeYear}`} />
           <div className="p-5">
             {history.length === 0 ? (
               <p className="text-sm text-white/40">Aucune clôture enregistrée</p>
@@ -220,12 +248,14 @@ export default async function CloturesPage({
                   return (
                     <li key={w.id}>
                       <Link
-                        href={`/clotures?semaine=${dateInputValue(w.weekStart)}`}
+                        href={`/clotures?periode=${dateInputValue(w.weekStart)}`}
                         className="block rounded-lg border border-[#2A2A2A] p-3 hover:bg-white/5"
                       >
                         <div className="flex items-center justify-between">
                           <span className="text-xs text-white/50">
-                            {formatDate(w.weekStart)} → {formatDate(new Date(w.weekStart.getTime() + 6 * 86400000))}
+                            {monthly
+                              ? w.weekStart.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })
+                              : `${formatDate(w.weekStart)} → ${formatDate(new Date(w.weekStart.getTime() + 6 * 86400000))}`}
                           </span>
                           <Badge tone={w.closedAt ? 'green' : 'amber'}>
                             {w.closedAt ? 'Clôturée' : 'Ouverte'}

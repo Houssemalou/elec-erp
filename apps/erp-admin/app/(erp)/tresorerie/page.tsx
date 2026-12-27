@@ -1,6 +1,6 @@
 import Link from 'next/link'
 import { PageHeader, Card, CardHeader, Table, THead, TR, TH, TD, Badge } from '@/components/ui'
-import { getFinanceSummary, getReceivablesOverview } from '@elec/services'
+import { getFinanceSummary, getReceivablesOverview, getActiveYear, isYear2027Mode } from '@elec/services'
 import { db } from '@elec/db'
 import { money, formatDate, dateInputValue } from '@/lib/utils'
 import {
@@ -71,11 +71,15 @@ export default async function TresoreriePage({
   const fromDate = parseDate(params.from)
   const toDate = endOfDay(params.to)
 
+  const activeYear = await getActiveYear()
+  const is2027 = isYear2027Mode(activeYear)
+  const yearFrom = fromDate ?? new Date(activeYear, 0, 1)
+  const yearTo = toDate ?? new Date(activeYear + 1, 0, 1)
   const [s, receivables, expensesList] = await Promise.all([
-    getFinanceSummary({ from: fromDate, to: toDate }),
+    getFinanceSummary({ from: yearFrom, to: yearTo, paidOnly: is2027 }),
     getReceivablesOverview(),
     db.expense.findMany({
-      where: fromDate || toDate ? { expenseDate: { ...(fromDate ? { gte: fromDate } : {}), ...(toDate ? { lte: toDate } : {}) } } : {},
+      where: { expenseDate: { gte: yearFrom, lte: yearTo } },
       orderBy: [{ expenseDate: 'desc' }, { createdAt: 'desc' }],
       take: 50,
     }),
@@ -96,19 +100,19 @@ export default async function TresoreriePage({
     <div className="space-y-6">
       <PageHeader
         title="Trésorerie"
-        description="Vue globale : ventes (CA), achats, dépenses, créances et encours. Tous les montants sont en TTC."
+        description={`Vue globale de ${activeYear} : ventes (CA)${is2027 ? ' encaissé' : ''}, achats, dépenses, créances et encours. Tous les montants sont en TTC.`}
         actions={
           <form className="flex items-center gap-2">
             <input
               type="date"
               name="from"
-              defaultValue={params.from ?? dateInputValue(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000))}
+              defaultValue={params.from ?? dateInputValue(new Date(activeYear, 0, 1))}
               className="rounded-lg border border-[#2A2A2A] bg-[#151515] px-3 py-2 text-sm text-white"
             />
             <input
               type="date"
               name="to"
-              defaultValue={params.to ?? dateInputValue(new Date())}
+              defaultValue={params.to ?? dateInputValue(new Date(activeYear, 11, 31))}
               className="rounded-lg border border-[#2A2A2A] bg-[#151515] px-3 py-2 text-sm text-white"
             />
             <button type="submit" className="rounded-lg bg-accent-400 px-3 py-2 text-sm font-medium text-black hover:bg-accent-300">

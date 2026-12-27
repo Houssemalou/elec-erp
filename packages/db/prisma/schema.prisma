@@ -706,6 +706,13 @@ model CreditNoteItem {
 // Bons de livraison
 // ---------------------------------------------------------------------------
 
+/// Statut de paiement d'une vente caisse (suivi r?el des encaissements).
+enum SalePaymentStatus {
+  UNPAID
+  PARTIALLY_PAID
+  PAID
+}
+
 model DeliveryNote {
   id            String              @id @default(cuid())
   number        String              @unique // BL-YYYY-######
@@ -718,6 +725,8 @@ model DeliveryNote {
   totalHT       Decimal             @db.Decimal(12, 3) @default(0)
   totalTVA      Decimal             @db.Decimal(12, 3) @default(0)
   totalTTC      Decimal             @db.Decimal(12, 3) @default(0)
+  paidAmount    Decimal             @db.Decimal(12, 3) @default(0)
+  paymentStatus SalePaymentStatus   @default(PAID)
   notes         String?
   validatedAt   DateTime?
   createdAt     DateTime            @default(now())
@@ -888,20 +897,21 @@ model Sequence {
 
 model StoreSettings {
   id                Int      @id @default(1)
-  storeName         String   @default("Magasin Électrique")
+  storeName         String   @default("Magasin A%lectrique")
   slogan            String?
-  activity          String? // Activité (ex: vente de matériel électrique)
+  activity          String? // ActivitAc (ex: vente de matAcriel Aclectrique)
   address           String?
   city              String?
   phone             String?
   email             String?
   matriculeFiscal   String?
   rib               String? // RIB pour paiement par virement
-  legalNotes        String? // Mentions légales bas de page PDF
-  paymentTerms      String? // Conditions de règlement
+  legalNotes        String? // Mentions lAcgales bas de page PDF
+  paymentTerms      String? // Conditions de rA"glement
   currency          String   @default("DT")
   logoUrl           String?
   invoiceFooterText String?
+  activeYear        Int      @default(2026) // AnnAc de travail active (filtre les donnAces)
   defaultWarehouseId String?    @unique
   updatedAt         DateTime @updatedAt
 
@@ -934,23 +944,23 @@ enum ReceivableStatus {
   CANCELLED
 }
 
-/// Clôture hebdomadaire : bilan d'une semaine, puis verrouillé. `gainTTC` est
-/// négatif en cas de perte. Les dépenses sont reprises automatiquement du
-/// module Dépenses ; le report de caisse vient de la semaine précédente.
+/// Clôture périodique : hebdomadaire (avant 2027) ou mensuelle (à partir de 2027).
+/// `gainTTC` est négatif en cas de perte. Les dépenses sont reprises automatiquement
+/// du module Dépenses ; le report de caisse vient de la période précédente.
 model WeeklyClosing {
   id                String    @id @default(cuid())
-  number            String    @unique // SEM-YYYY-NN
-  weekStart         DateTime  @unique // Mardi 00:00, début de la semaine
-  weekEnd           DateTime // Mardi suivant 00:00 (exclusive)
+  number            String    @unique // SEM-YYYY-NN ou CLM-YYYY-MM
+  weekStart         DateTime  @unique // D?but de la p?riode (mardi 00:00 ou 1er du mois)
+  weekEnd           DateTime // Fin exclusive de la p?riode
   revenueTTC        Decimal   @db.Decimal(12, 3) @default(0)
   purchasesTTC      Decimal   @db.Decimal(12, 3) @default(0)
   expensesTTC       Decimal   @db.Decimal(12, 3) @default(0)
   otherExpensesTTC  Decimal   @db.Decimal(12, 3) @default(0)
-  costOfGoodsTTC    Decimal   @db.Decimal(12, 3) @default(0) // Coût de revient TTC des articles vendus
-  cashOnHandTTC     Decimal   @db.Decimal(12, 3) @default(0) // Espèces en caisse à la clôture
-  openingCashTTC    Decimal   @db.Decimal(12, 3) @default(0) // Report de caisse : reste en caisse de la semaine précédente
+  costOfGoodsTTC    Decimal   @db.Decimal(12, 3) @default(0) // Co?t de revient TTC des articles vendus
+  cashOnHandTTC     Decimal   @db.Decimal(12, 3) @default(0) // Esp?ces en caisse ? la cl?ture
+  openingCashTTC    Decimal   @db.Decimal(12, 3) @default(0) // Report de caisse : reste de la p?riode pr?c?dente
   notes             String?
-  closedAt          DateTime? // Renseigné au verrouillage, vide tant que la semaine est ouverte
+  closedAt          DateTime? // Renseign? au verrouillage, vide tant que la p?riode est ouverte
   createdById       String
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt

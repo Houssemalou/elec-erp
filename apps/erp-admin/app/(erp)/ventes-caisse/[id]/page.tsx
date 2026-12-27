@@ -5,7 +5,9 @@ import { PageHeader, Card, Badge, Table, THead, TR, TH, TD } from '@/components/
 import { CancelSaleButton } from '@/components/pos/cancel-sale-button'
 import { RestoreSaleButton } from '@/components/pos/restore-sale-button'
 import { EditSaleDiscount } from '@/components/pos/edit-sale-discount'
-import { cancelPosSaleAction, restorePosSaleAction, updatePosSaleDiscountAction } from '@/lib/actions/erp'
+import { EditSalePayment } from '@/components/pos/edit-sale-payment'
+import { getActiveYear, isYear2027Mode } from '@elec/services'
+import { cancelPosSaleAction, restorePosSaleAction, updatePosSaleDiscountAction, updatePosSalePaymentAction } from '@/lib/actions/erp'
 import { EXPENSE_CATEGORY_LABELS } from '@/lib/labels'
 import { money, formatDate } from '@/lib/utils'
 import { ArrowLeft } from 'lucide-react'
@@ -34,6 +36,9 @@ export default async function VenteCaisseDetailPage({
   })
 
   if (!sale || sale.source !== 'POS') notFound()
+
+  const activeYear = await getActiveYear()
+  const is2027 = isYear2027Mode(activeYear)
 
   const customerName = sale.customer
     ? (sale.customer.companyName || [sale.customer.firstName, sale.customer.lastName].filter(Boolean).join(' ') || null)
@@ -122,9 +127,23 @@ export default async function VenteCaisseDetailPage({
             <div className="space-y-3 px-5 py-4 text-sm">
               <div className="flex justify-between"><span className="text-white/60">Date</span><span className="font-medium text-white">{formatDate(sale.issueDate)}</span></div>
               <div className="flex justify-between"><span className="text-white/60">Client</span><span className="font-medium text-white">{customerName ?? '—'}</span></div>
-              <div className="flex justify-between"><span className="text-white/60">Paiement</span>
-                <Badge tone={payment === 'Carte' ? 'blue' : 'green'}>{payment}</Badge>
+              <div className="flex items-center justify-between"><span className="text-white/60">Paiement</span>
+                {is2027 ? (
+                  <EditSalePayment
+                    saleId={sale.id}
+                    totalTTC={Number(sale.totalTTC)}
+                    paidAmount={Number((sale as any).paidAmount ?? 0)}
+                    paymentStatus={String((sale as any).paymentStatus ?? 'PAID')}
+                    disabled={isCancelled}
+                    action={updatePosSalePaymentAction}
+                  />
+                ) : (
+                  <Badge tone={payment === 'Carte' ? 'blue' : 'green'}>{payment}</Badge>
+                )}
               </div>
+              {is2027 ? (
+                <div className="flex justify-between"><span className="text-white/60">Montant encaissé</span><span className="font-semibold text-emerald-400">{money((sale as any).paidAmount)}</span></div>
+              ) : null}
               <div className="flex justify-between"><span className="text-white/60">Créé par</span><span className="text-white">{sale.createdBy.name}</span></div>
               <div className="flex justify-between"><span className="text-white/60">Statut</span>
                 <Badge tone={sale.status === 'VALIDATED' ? 'green' : 'red'}>{sale.status === 'VALIDATED' ? 'Validé' : 'Annulé'}</Badge>

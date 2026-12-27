@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import { Plus, Eye, Search, FileDown } from 'lucide-react'
 import { db } from '@elec/db'
+import { getActiveYear, yearBounds } from '@elec/services'
 import { PageHeader, Card, Badge, Table, THead, TR, TH, TD, Input, Select, Button } from '@/components/ui'
 import { Pagination, PAGE_SIZE, pageNumber } from '@/components/ui/pagination'
 import { money, formatDate, STATUS_LABELS } from '@/lib/utils'
@@ -26,7 +27,11 @@ export default async function InvoicesPage({
   const status = params.status
   const page = pageNumber(params.page)
 
-  const where: Record<string, unknown> = {}
+  const activeYear = await getActiveYear()
+  const y = yearBounds(activeYear)
+  const where: Record<string, unknown> = {
+    AND: [{ OR: [{ validatedAt: { gte: y.start, lt: y.end } }, { validatedAt: null, issueDate: { gte: y.start, lt: y.end } }] }],
+  }
   if (status) where.status = status
   if (q) {
     where.OR = [

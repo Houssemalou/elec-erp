@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import { Plus, Pencil, Search } from 'lucide-react'
 import { db } from '@elec/db'
+import { getActiveYear, monthBounds } from '@elec/services'
 import { PageHeader, Card, Badge, Table, THead, TR, TH, TD, Input, Select, Button } from '@/components/ui'
 import { Pagination, PAGE_SIZE, pageNumber } from '@/components/ui/pagination'
 import { DeleteButton } from '@/components/ui/delete-button'
@@ -25,14 +26,25 @@ const categoryTones: Record<ExpenseCategory, 'blue' | 'green' | 'amber' | 'red' 
 export default async function ExpensesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string; categorie?: string; page?: string }>
+  searchParams: Promise<{ q?: string; categorie?: string; mois?: string; page?: string }>
 }) {
   const params = await searchParams
   const q = params.q
   const page = pageNumber(params.page)
   const categorie = params.categorie
+  const mois = params.mois && /^\d{4}-\d{2}$/.test(params.mois) ? params.mois : undefined
+  const activeYear = await getActiveYear()
+  const yearStart = new Date(activeYear, 0, 1)
+  const yearEnd = new Date(activeYear + 1, 0, 1)
+  const monthScope = mois
+    ? monthBounds(Number(mois.slice(0, 4)), Number(mois.slice(5, 7)) - 1)
+    : null
+  const periodScope = monthScope ? { expenseDate: { gte: monthScope.start, lt: monthScope.end } } : {}
+  const yearScope = { expenseDate: { gte: yearStart, lt: yearEnd } }
 
   const where = {
+    ...yearScope,
+    ...periodScope,
     ...(categorie ? { category: categorie as ExpenseCategory } : {}),
     ...(q
       ? {
@@ -44,7 +56,7 @@ export default async function ExpensesPage({
       : {}),
   }
 
-  const [total, expenses, monthTotal] = await Promise.all([
+  const [total, expenses, monthTotal, yearTotal] = await Promise.all([
     db.expense.count({ where }),
     db.expense.findMany({
       where,
@@ -53,15 +65,29 @@ export default async function ExpensesPage({
       skip: (page - 1) * PAGE_SIZE,
       take: PAGE_SIZE,
     }),
-    db.expense.aggregate({ _sum: { amountTTC: true } }),
+    db.expense.aggregate({ where: periodScope, _sum: { amountTTC: true } }),
+    db.expense.aggregate({ where: yearScope, _sum: { amountTTC: true } }),
   ])
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+  const monthLabel = mois
+    ? new Date(Number(mois.slice(0, 4)), Number(mois.slice(5, 7)) - 1, 1).toLocaleDateString('fr-FR', {
+        month: 'long',
+        year: 'numeric',
+      })
+    : null
+  const qSuffix = `${q ? `&q=${encodeURIComponent(q)}` : ''}${categorie ? `&categorie=${encodeURIComponent(categorie)}` : ''}`
+  const now = new Date()
+  const currentMonth = `${activeYear}-${String(now.getMonth() + 1).padStart(2, '0')}`
+  const prevDate = monthScope
+    ? new Date(monthScope.start.getFullYear(), monthScope.start.getMonth() - 1, 1)
+    : new Date(activeYear, Math.max(0, now.getFullYear() === activeYear ? now.getMonth() - 1 : 0), 1)
+  const prevMonth = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`
 
   return (
     <div>
       <PageHeader
         title="Dépenses"
-        description={`${total} dépenses · ${money(Number(monthTotal._sum.amountTTC ?? 0))} au total`}
+        description={`${total} dépenses · ${money(Number((monthLabel ? monthTotal : yearTotal)._sum.amountTTC ?? 0))} · Année ${activeYear}`}
         actions={
           <Link href="/depenses/nouveau">
             <Button>
@@ -84,10 +110,29 @@ export default async function ExpensesPage({
               </option>
             ))}
           </Select>
+          <Input name="mois" type="month" defaultValue={mois ?? ''} className="w-44" />
           <Button type="submit" variant="outline" size="md">
             Filtrer
           </Button>
+          <div className="flex items-center gap-3 text-xs text-white/50">
+            <Link href={`?mois=${currentMonth}${qSuffix}`} className="hover:text-white">Ce mois</Link>
+            <Link href={`?mois=${prevMonth}${qSuffix}`} className="hover:text-white">Mois précédent</Link>
+            <Link href={q || categorie ? `?${qSuffix.replace(/^&/, '')}` : '?'} className="hover:text-white">Toute l&apos;année</Link>
+          </div>
         </form>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#2A2A2A] bg-[#151515] px-4 py-3 text-sm">
+          <span className="text-white/60">
+            {monthLabel ? `Total dépenses — ${monthLabel}` : `Total dépenses — Année ${activeYear}`}
+          </span>
+          <span className="font-display text-lg font-bold text-white">
+            {money(Number((monthLabel ? monthTotal : yearTotal)._sum.amountTTC ?? 0))}
+          </span>
+          {monthLabel ? (
+            <span className="text-xs text-white/40">
+              Total {activeYear} : {money(Number(yearTotal._sum.amountTTC ?? 0))}
+            </span>
+          ) : null}
+        </div>
         <Table>
           <THead>
             <TR>
@@ -127,13 +172,13 @@ export default async function ExpensesPage({
             {expenses.length === 0 ? (
               <TR>
                 <TD colSpan={7} className="py-12 text-center text-white/40">
-                  Aucune dépense
+                  Aucune dépense {monthLabel ? `pour ${monthLabel}` : `pour ${activeYear}`}
                 </TD>
               </TR>
             ) : null}
           </tbody>
         </Table>
-        <Pagination page={page} totalPages={totalPages} total={total} params={{ q, categorie }} />
+        <Pagination page={page} totalPages={totalPages} total={total} params={{ q, categorie, mois }} />
       </Card>
     </div>
   )

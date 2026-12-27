@@ -1,4 +1,4 @@
-import { getDashboardKpis, getMarginKpi, getRevenueSeries } from '@elec/services'
+import { getDashboardKpis, getMarginKpi, getRevenueSeries, getActiveYear, isYear2027Mode } from '@elec/services'
 import { auth } from '@/auth'
 import { redirect } from 'next/navigation'
 import {
@@ -49,16 +49,28 @@ export default async function DashboardPage() {
   const session = await auth()
   if (!session) redirect('/login')
 
-  const [kpis, margin] = await Promise.all([getDashboardKpis(), getMarginKpi()])
+  const activeYear = await getActiveYear()
+  const is2027 = isYear2027Mode(activeYear)
+  const [kpis, margin] = await Promise.all([
+    getDashboardKpis({ year: activeYear, paidOnly: is2027 }),
+    getMarginKpi({ year: activeYear, paidOnly: is2027 }),
+  ])
 
+  const anchor = activeYear === new Date().getFullYear()
+    ? new Date()
+    : new Date(activeYear, 11, 31)
   const monthKeys = Array.from({ length: 6 }, (_, i) => {
-    const d = new Date(new Date().getFullYear(), new Date().getMonth() - (5 - i), 1)
+    const d = new Date(anchor.getFullYear(), anchor.getMonth() - (5 - i), 1)
     return {
       key: `${d.getFullYear()}-${d.getMonth()}`,
       label: d.toLocaleDateString('fr-FR', { month: 'short' }),
     }
   })
-  const monthlyMap = await getRevenueSeries(monthKeys)
+  const monthlyMap = await getRevenueSeries(monthKeys, {
+    from: new Date(activeYear, 0, 1),
+    to: new Date(activeYear + 1, 0, 1),
+    paidOnly: is2027,
+  })
   const revenueSeries = monthKeys.map((m) => ({
     month: m.label,
     revenue: Math.round((monthlyMap.get(m.key) ?? 0) * 100) / 100,
@@ -68,7 +80,7 @@ export default async function DashboardPage() {
     <div>
       <PageHeader
         title={`Bonjour, ${session.user.name ?? 'utilisateur'}`}
-        description="Voici l'activité de votre magasin aujourd'hui."
+        description={`Activité de votre magasin pour ${activeYear}${is2027 ? ' (sur les montants encaissés)' : ''}.`}
       />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
@@ -100,7 +112,7 @@ export default async function DashboardPage() {
 
       <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card>
-          <CardHeader title="Chiffre d'affaires (6 derniers mois)" subtitle="Factures et ventes en caisse validées" />
+          <CardHeader title={`Chiffre d'affaires (${activeYear})`} subtitle={is2027 ? 'Montants encaissés, factures et ventes en caisse' : 'Factures et ventes en caisse validées'} />
           <div className="p-5">
             <RevenueChart data={revenueSeries} />
           </div>

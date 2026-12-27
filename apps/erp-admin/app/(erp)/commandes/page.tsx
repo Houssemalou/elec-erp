@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import { Eye, Search } from 'lucide-react'
 import { db } from '@elec/db'
+import { getActiveYear, yearBounds } from '@elec/services'
 import { PageHeader, Card, Badge, Table, THead, TR, TH, TD, Input, Select } from '@/components/ui'
 import { Pagination, PAGE_SIZE, pageNumber } from '@/components/ui/pagination'
 import { money, formatDate, STATUS_LABELS } from '@/lib/utils'
@@ -27,7 +28,11 @@ export default async function OrdersPage({
   const status = params.status
   const page = pageNumber(params.page)
 
-  const where: Record<string, unknown> = {}
+  const activeYear = await getActiveYear()
+  const y = yearBounds(activeYear)
+  const where: Record<string, unknown> = {
+    createdAt: { gte: y.start, lt: y.end },
+  }
   if (status) where.status = status
   if (q) {
     where.OR = [{ number: { contains: q, mode: 'insensitive' } }, { shippingFullName: { contains: q, mode: 'insensitive' } }]

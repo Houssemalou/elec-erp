@@ -1,7 +1,7 @@
 import Link from 'next/link'
 import { PageHeader, Card, CardHeader, Badge, Table, THead, TR, TH, TD } from '@/components/ui'
 import { RevenueChart } from '@/components/charts/revenue-chart'
-import { getFinanceSummary, getReceivablesOverview, listWeeklyClosings, weeklyGain } from '@elec/services'
+import { getFinanceSummary, getReceivablesOverview, listWeeklyClosings, weeklyGain, getActiveYear, isYear2027Mode } from '@elec/services'
 import { money, formatDate, dateInputValue } from '@/lib/utils'
 import {
   Wallet,
@@ -51,10 +51,12 @@ function KpiCard({
 }
 
 export default async function FinancePage() {
+  const activeYear = await getActiveYear()
+  const is2027 = isYear2027Mode(activeYear)
   const [s, receivables, closings] = await Promise.all([
-    getFinanceSummary(),
+    getFinanceSummary({ year: activeYear, paidOnly: is2027, months: 12 }),
     getReceivablesOverview(),
-    listWeeklyClosings(6),
+    listWeeklyClosings(12, activeYear),
   ])
 
   const collectionRate = s.revenueTTC > 0 ? Math.round((s.collectedTTC / s.revenueTTC) * 100) : 0
@@ -66,7 +68,7 @@ export default async function FinancePage() {
     <div className="space-y-6">
       <PageHeader
         title="Finance"
-        description="Synthèse financière TTC : chiffre d'affaires, charges, gain et créances."
+        description={`Synthèse financière TTC de ${activeYear} : chiffre d'affaires${is2027 ? ' encaissé' : ''}, charges, gain et créances.`}
       />
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -225,8 +227,8 @@ export default async function FinancePage() {
 
         <Card>
           <CardHeader
-            title="Clôtures hebdomadaires"
-            subtitle="Bilan hebdomadaire, report de caisse inclus"
+            title={is2027 ? 'Clôtures mensuelles' : 'Clôtures hebdomadaires'}
+            subtitle={is2027 ? 'Bilan mensuel, achats et report de caisse inclus' : 'Bilan hebdomadaire, report de caisse inclus'}
             action={
               <Link href="/clotures" className="text-xs text-accent-400 hover:text-accent-300">
                 Ouvrir
@@ -238,7 +240,7 @@ export default async function FinancePage() {
               <p className="text-sm text-white/40">
                 Aucune clôture enregistrée.{' '}
                 <Link href="/clotures" className="text-accent-400 hover:text-accent-300">
-                  Saisir la semaine
+                  Saisir la {is2027 ? 'période' : 'semaine'}
                 </Link>
               </p>
             ) : (
@@ -254,12 +256,14 @@ export default async function FinancePage() {
                   return (
                     <li key={w.id}>
                       <Link
-                        href={`/clotures?semaine=${dateInputValue(w.weekStart)}`}
+                        href={`/clotures?periode=${dateInputValue(w.weekStart)}`}
                         className="flex items-center justify-between rounded-lg border border-[#2A2A2A] px-3 py-2 hover:bg-white/5"
                       >
                         <span className="flex items-center gap-2 text-sm text-white/70">
                           <CalendarCheck className="h-4 w-4 text-white/40" />
-                          {formatDate(w.weekStart)}
+                          {is2027
+                            ? w.weekStart.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })
+                            : formatDate(w.weekStart)}
                         </span>
                         <span className="flex items-center gap-3">
                           <span

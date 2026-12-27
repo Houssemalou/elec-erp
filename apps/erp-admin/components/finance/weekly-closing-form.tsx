@@ -32,6 +32,7 @@ export interface WeeklyClosingFormData {
 export function WeeklyClosingForm({
   closing,
   defaultWeekStart,
+  monthly = false,
   auto,
   autoValuesAction,
   action,
@@ -39,21 +40,25 @@ export function WeeklyClosingForm({
   reopenAction,
 }: {
   closing: WeeklyClosingFormData | null
-  /** Lundi proposé quand aucune clôture n'existe encore (ex. semaine en retard). */
+  /** Début de période proposé quand aucune clôture n'existe encore. */
   defaultWeekStart: Date
-  /** Valeurs calculées automatiquement à partir des ventes et dépenses de la semaine. */
+  /** Clôture mensuelle (à partir de 2027) au lieu d'hebdomadaire. */
+  monthly?: boolean
+  /** Valeurs calculées automatiquement à partir des ventes, achats et dépenses de la période. */
   auto: {
     revenueTTC: number
+    purchasesTTC: number
     costOfGoodsTTC: number
     expensesTTC: number
     openingCashTTC: number
     missingCostLines: number
   }
-  /** Recalcule les valeurs automatiques pour le lundi choisi. */
-  autoValuesAction: (weekStart: string) => Promise<{
+  /** Recalcule les valeurs automatiques pour la période choisie. */
+  autoValuesAction: (periodStart: string) => Promise<{
     success: boolean
     error?: string
     revenueTTC?: number
+    purchasesTTC?: number
     costOfGoodsTTC?: number
     expensesTTC?: number
     openingCashTTC?: number
@@ -68,6 +73,7 @@ export function WeeklyClosingForm({
   const [pending, startTransition] = useTransition()
 
   const [autoRevenue, setAutoRevenue] = useState(String(auto.revenueTTC))
+  const [autoPurchases, setAutoPurchases] = useState(String(auto.purchasesTTC))
   const [autoCost, setAutoCost] = useState(String(auto.costOfGoodsTTC))
   const [autoExpenses, setAutoExpenses] = useState(String(auto.expensesTTC))
   const [autoOpeningCash, setAutoOpeningCash] = useState(String(auto.openingCashTTC))
@@ -75,7 +81,7 @@ export function WeeklyClosingForm({
 
   const [weekStart, setWeekStart] = useState(dateInputValue(closing?.weekStart ?? defaultWeekStart))
   const [revenue, setRevenue] = useState(closing?.revenueTTC ?? String(auto.revenueTTC))
-  const [purchases, setPurchases] = useState(closing?.purchasesTTC ?? '')
+  const [purchases, setPurchases] = useState(closing?.purchasesTTC ?? String(auto.purchasesTTC))
   const [expenses, setExpenses] = useState(String(auto.expensesTTC))
   const [other, setOther] = useState(closing?.otherExpensesTTC ?? '')
   const [costOfGoods, setCostOfGoods] = useState(closing?.costOfGoodsTTC ?? String(auto.costOfGoodsTTC))
@@ -99,6 +105,7 @@ export function WeeklyClosingForm({
   )
   const resetToAuto = () => {
     setRevenue(autoRevenue)
+    if (monthly) setPurchases(autoPurchases)
     setCostOfGoods(autoCost)
     setExpenses(autoExpenses)
     setOpeningCash(autoOpeningCash)
@@ -111,28 +118,31 @@ export function WeeklyClosingForm({
       const res = await autoValuesAction(value)
       if (!res.success) return
       const rev = String(res.revenueTTC ?? 0)
+      const pur = String(res.purchasesTTC ?? 0)
       const cost = String(res.costOfGoodsTTC ?? 0)
       const exp = String(res.expensesTTC ?? 0)
       const opening = String(res.openingCashTTC ?? 0)
       setAutoRevenue(rev)
+      setAutoPurchases(pur)
       setAutoCost(cost)
       setAutoExpenses(exp)
       setAutoOpeningCash(opening)
       setMissing(res.missingCostLines ?? 0)
       setRevenue(rev)
+      if (monthly) setPurchases(pur)
       setCostOfGoods(cost)
       setExpenses(exp)
       setOpeningCash(opening)
     })
   }
 
-  // Le lundi saisi borne la semaine : on affiche le dimanche correspondant.
-  const weekEndLabel = useMemo(() => {
+  // La date saisie borne la période : on affiche sa date de fin.
+  const periodEndLabel = useMemo(() => {
     const [y, m, d] = weekStart.split('-').map(Number)
     if (!y || !m || !d) return ''
-    const end = new Date(y, m - 1, d + 6)
+    const end = monthly ? new Date(y, m, 0) : new Date(y, m - 1, d + 6)
     return end.toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })
-  }, [weekStart])
+  }, [weekStart, monthly])
 
   const run = (fn: () => Promise<{ success: boolean; error?: string }>) => {
     setError(undefined)
@@ -168,7 +178,7 @@ export function WeeklyClosingForm({
 
         {closing ? null : (
           <div className="rounded-lg border border-[#2A2A2A] bg-[#151515] p-4">
-            <Label htmlFor="weekStart">Semaine à clôturer (lundi) *</Label>
+            <Label htmlFor="weekStart">{monthly ? 'Mois à clôturer (1er du mois) *' : 'Semaine à clôturer (mardi) *'}</Label>
             <Input
               id="weekStart"
               name="weekStart"
@@ -178,9 +188,11 @@ export function WeeklyClosingForm({
               onChange={(e) => onWeekStartChange(e.target.value)}
             />
             <p className="mt-1 text-xs text-white/40">
-              {weekEndLabel
-                ? `Du lundi saisi au dimanche ${weekEndLabel}. Choisissez une date passée pour régulariser une semaine en retard.`
-                : 'Sélectionnez le lundi de la semaine à clôturer.'}
+              {periodEndLabel
+                ? (monthly
+                    ? `Mois se terminant le ${periodEndLabel}. Choisissez un mois passé pour régulariser une clôture en retard.`
+                    : `Du mardi saisi au lundi ${periodEndLabel}. Choisissez une date passée pour régulariser une semaine en retard.`)
+                : (monthly ? 'Sélectionnez le 1er du mois à clôturer.' : 'Sélectionnez le mardi de la semaine à clôturer.')}
             </p>
           </div>
         )}
@@ -199,7 +211,7 @@ export function WeeklyClosingForm({
               onChange={(e) => setRevenue(e.target.value)}
               placeholder="0,000"
             />
-            <p className="mt-1 text-xs text-white/40">Pré-rempli avec les ventes de la semaine (modifiable).</p>
+            <p className="mt-1 text-xs text-white/40">Pré-rempli avec {monthly ? 'les encaissements du mois' : 'les ventes de la semaine'} (modifiable).</p>
           </div>
           <div>
             <Label htmlFor="costOfGoodsTTC">Prix de revient TTC des articles vendus *</Label>
@@ -236,10 +248,17 @@ export function WeeklyClosingForm({
               step="0.001"
               min="0"
               required
+              readOnly={monthly}
               value={purchases}
               onChange={(e) => setPurchases(e.target.value)}
+              className={monthly ? 'cursor-not-allowed opacity-70' : undefined}
               placeholder="0,000"
             />
+            {monthly ? (
+              <p className="mt-1 text-xs text-white/40">
+                Calculé automatiquement : somme des factures d&apos;achat validées du mois (section Achats).
+              </p>
+            ) : null}
           </div>
           <div>
             <Label htmlFor="expensesTTC">Dépenses TTC *</Label>
@@ -256,7 +275,7 @@ export function WeeklyClosingForm({
               placeholder="0,000"
             />
             <p className="mt-1 text-xs text-white/40">
-              Calculé automatiquement : somme des dépenses datées dans la semaine (section Dépenses).
+              Calculé automatiquement : somme des dépenses datées dans la {monthly ? 'période' : 'semaine'} (section Dépenses).
               Utilisez « Autres dépenses » pour un montant non enregistré.
             </p>
           </div>
@@ -279,14 +298,14 @@ export function WeeklyClosingForm({
           <div className="flex items-end">
             <Button type="button" variant="outline" onClick={resetToAuto}>
               <RefreshCw className="h-4 w-4" />
-              Recalculer CA, dépenses et report
+              Recalculer CA${monthly ? ', achats' : ''}, dépenses et report
             </Button>
           </div>
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
-            <Label htmlFor="openingCashTTC">Report de caisse (semaine précédente, TTC)</Label>
+            <Label htmlFor="openingCashTTC">Report de caisse ({monthly ? 'mois précédent' : 'semaine précédente'}, TTC)</Label>
             <Input
               id="openingCashTTC"
               type="number"
@@ -298,11 +317,11 @@ export function WeeklyClosingForm({
               placeholder="0,000"
             />
             <p className="mt-1 text-xs text-white/40">
-              Reste en caisse de la semaine précédente, ajouté au résultat de cette semaine.
+              Reste en caisse de la {monthly ? 'période' : 'semaine'} précédente, ajouté au résultat de cette {monthly ? 'période' : 'semaine'}.
             </p>
           </div>
           <div>
-            <Label htmlFor="cashOnHandTTC">Montant en caisse à la fin de la semaine (TTC)</Label>
+            <Label htmlFor="cashOnHandTTC">Montant en caisse à la fin de la {monthly ? 'période' : 'semaine'} (TTC)</Label>
             <Input
               id="cashOnHandTTC"
               name="cashOnHandTTC"
@@ -314,7 +333,7 @@ export function WeeklyClosingForm({
               placeholder="0,000"
             />
             <p className="mt-1 text-xs text-white/40">
-              Espèces physiquement présentes en caisse au dernier jour de la semaine.
+              Espèces physiquement présentes en caisse au dernier jour de la {monthly ? 'période' : 'semaine'}.
             </p>
           </div>
         </div>
@@ -362,10 +381,10 @@ export function WeeklyClosingForm({
             onClick={() => run(() => closeAction(closing.id))}
           >
             {pending ? null : <Lock className="h-4 w-4" />}
-            Clôturer la semaine
+            Clôturer la {monthly ? 'période' : 'semaine'}
           </Button>
           <p className="mt-2 text-xs text-white/40">
-            Une semaine clôturée est verrouillée : elle ne peut plus être modifiée sans la rouvrir.
+            Une {monthly ? 'période' : 'semaine'} clôturée est verrouillée : elle ne peut plus être modifiée sans la rouvrir.
           </p>
         </div>
       ) : null}

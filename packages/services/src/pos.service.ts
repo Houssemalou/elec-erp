@@ -142,6 +142,8 @@ export async function createPosSale(input: CreatePosSaleInput): Promise<PosSaleR
         totalHT: toDecimalString(totals.totalHT),
         totalTVA: toDecimalString(totals.totalTVA),
         totalTTC: toDecimalString(totals.totalTTC),
+        paidAmount: toDecimalString(totals.totalTTC),
+        paymentStatus: 'PAID' as any,
         notes: input.notes ?? `Vente en caisse — ${input.paymentMethod === 'CARD' ? 'Carte' : 'Espèces'}`,
         validatedAt: new Date(),
         items: {
@@ -358,6 +360,8 @@ export async function cancelPosSale(id: string, userId: string, reason?: string 
       where: { id },
       data: {
         status: DeliveryNoteStatus.CANCELLED,
+        paidAmount: toDecimalString(0),
+        paymentStatus: 'UNPAID' as any,
         notes: `${sale.notes ?? 'Vente en caisse'} — annulée${suffix}`,
       },
     })
@@ -434,7 +438,12 @@ export async function restorePosSale(id: string, userId: string) {
 
     const updated = await tx.deliveryNote.update({
       where: { id },
-      data: { status: DeliveryNoteStatus.VALIDATED, notes: cleanedNotes },
+      data: {
+        status: DeliveryNoteStatus.VALIDATED,
+        paidAmount: toDecimalString(Number(sale.totalTTC)),
+        paymentStatus: 'PAID' as any,
+        notes: cleanedNotes,
+      },
     })
 
     await createNotification({
@@ -470,7 +479,7 @@ export async function updatePosSaleDiscount(
   return db.$transaction(async (tx) => {
     const sale = await tx.deliveryNote.findUnique({
       where: { id },
-      include: { items: { include: { taxRate: true } } },
+      include: { items: { include: { taxRate: true } }, invoice: true },
     })
     if (!sale) throw new Error('Vente en caisse introuvable')
     if (sale.source !== DeliveryNoteSource.POS) {
@@ -501,14 +510,39 @@ export async function updatePosSaleDiscount(
       timbreFiscal: 0,
     })
 
+    const prevInvoicePaid = sale.invoice ? Number(sale.invoice.paidAmount) : Number(sale.paidAmount)
+    const paidAmount = Math.max(0, Math.min(prevInvoicePaid, totals.totalTTC))
+    const paymentStatus =
+      paidAmount <= 0.001 ? 'UNPAID' : paidAmount >= totals.totalTTC - 0.001 ? 'PAID' : 'PARTIALLY_PAID'
+
     const updated = await tx.deliveryNote.update({
       where: { id },
       data: {
         totalHT: toDecimalString(totals.totalHT),
         totalTVA: toDecimalString(totals.totalTVA),
         totalTTC: toDecimalString(totals.totalTTC),
+        paidAmount: toDecimalString(paidAmount),
+        paymentStatus: paymentStatus as any,
       },
     })
+
+    if (sale.invoice) {
+      await tx.invoice.update({
+        where: { id: sale.invoice.id },
+        data: {
+          totalHT: toDecimalString(totals.totalHT),
+          totalTVA: toDecimalString(totals.totalTVA),
+          totalTTC: toDecimalString(totals.totalTTC),
+          discountGlobal: toDecimalString(totals.discountGlobal),
+          vatBreakdown: serializeVatBreakdown(totals.vatBreakdown),
+          paidAmount: toDecimalString(paidAmount),
+          status:
+            paymentStatus === 'PARTIALLY_PAID'
+              ? InvoiceStatus.PARTIALLY_PAID
+              : InvoiceStatus.VALIDATED,
+        },
+      })
+    }
 
     return { discountTTC, totalTTC: Number(updated.totalTTC) }
   })
@@ -541,5 +575,48 @@ export async function getPosSale(id: string) {
       payments: true,
       createdBy: { select: { name: true } },
     },
+  })
+}
+
+/**
+ * Met à jour le statut de paiement et le montant encaissé d'une vente en caisse.
+ * Utilis? ? partir de 2027 pour que le CA et le gain TTC refl?tent les
+ * encaissements r?els (totalement pay? / partiellement pay? / non pay?).
+ */
+export interface UpdatePosSalePaymentInput {
+  paidAmount: number
+  paymentStatus: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID'
+}
+
+export async function updatePosSalePayment(
+  id: string,
+  input: UpdatePosSalePaymentInput,
+  _userId: string,
+): Promise<{ paidAmount: number; paymentStatus: string }> {
+  return db.$transaction(async (tx) => {
+    const sale = await tx.deliveryNote.findUnique({ where: { id } })
+    if (!sale) throw new Error('Vente en caisse introuvable')
+    if (sale.source !== DeliveryNoteSource.POS) {
+      throw new Error("Ce bon de livraison ne provient pas d'une vente en caisse")
+    }
+    if (sale.status === DeliveryNoteStatus.CANCELLED) {
+      throw new Error("Impossible de modifier le paiement d'une vente annul?e")
+    }
+    const total = Number(sale.totalTTC)
+    const paid = Math.max(0, Math.round(input.paidAmount * 1000) / 1000)
+    if (paid > total + 0.001) {
+      throw new Error(`Le montant pay? d?passe le total TTC (${total.toFixed(3)} DT)`)
+    }
+    const status =
+      paid >= total - 0.001
+        ? 'PAID'
+        : paid > 0
+          ? 'PARTIALLY_PAID'
+          : 'UNPAID'
+    const updated = await tx.deliveryNote.update({
+      where: { id },
+      data: { paidAmount: toDecimalString(paid), paymentStatus: status as any },
+    })
+    return { paidAmount: Number(updated.paidAmount), paymentStatus: String(updated.paymentStatus) }
   })
 }

@@ -43,6 +43,7 @@ import {
   cancelPosSale,
   restorePosSale,
   updatePosSaleDiscount,
+  updatePosSalePayment,
   createExpense,
   updateExpense as updateExpenseService,
   deleteExpense as deleteExpenseService,
@@ -59,6 +60,11 @@ import {
   getSalesGainBetween,
   getExpensesTotalBetween,
   getWeeklyOpeningCash,
+  getPurchasesTotalBetween,
+  monthStartOf,
+  periodEndOf,
+  getActiveYear,
+  isYear2027Mode,
   type ReceivableInput,
   type WeeklyClosingInput,
 } from '@elec/services'
@@ -211,7 +217,7 @@ function revalidateAfterSaleChange(extraPath?: string) {
 
 export async function createCategory(fd: FormData): Promise<ActionResult> {
   const user = await clean(MANAGER_ROLES)
-  if (!user) return { success: false, error: 'AccÃ¨s non autorisÃ©' }
+  if (!user) return { success: false, error: "Accès non autorisé" }
   const name = str(fd, 'name')
   if (!name) return { success: false, error: 'Le nom est obligatoire' }
   const slug = str(fd, 'slug') || slugify(name)
@@ -1168,11 +1174,12 @@ export async function deleteUser(id: string): Promise<ActionResult> {
 
 export async function updateStoreSettings(fd: FormData): Promise<ActionResult> {
   const user = await clean(ADMIN_ROLE)
-  if (!user) return { success: false, error: 'AccÃ¨s non autorisÃ©' }
+  if (!user) return { success: false, error: "Accès non autorisé" }
+  const activeYear = num(fd, 'activeYear', new Date().getFullYear())
   await db.storeSettings.update({
     where: { id: 1 },
     data: {
-      storeName: str(fd, 'storeName') || 'Magasin Ã‰lectrique',
+      storeName: str(fd, 'storeName') || 'Magasin électrique',
       slogan: str(fd, 'slogan') || null,
       activity: str(fd, 'activity') || null,
       address: str(fd, 'address') || null,
@@ -1186,15 +1193,26 @@ export async function updateStoreSettings(fd: FormData): Promise<ActionResult> {
       logoUrl: str(fd, 'logoUrl') || null,
       invoiceFooterText: str(fd, 'invoiceFooterText') || null,
       defaultWarehouseId: str(fd, 'defaultWarehouseId') || null,
+      activeYear: Math.min(2100, Math.max(2020, Math.trunc(activeYear))),
     },
   })
   revalidatePath('/parametres')
+  revalidatePath('/dashboard')
+  revalidatePath('/finance')
+  revalidatePath('/tresorerie')
+  revalidatePath('/ventes-caisse')
+  revalidatePath('/achats')
+  revalidatePath('/depenses')
+  revalidatePath('/clotures')
+  revalidatePath('/factures')
+  revalidatePath('/commandes')
+  revalidatePath('/avoirs')
   return { success: true }
 }
 
 // ============================================================================
-// DÃ©penses â€” charges hors achats (loyer, salaires, Ã©nergie, transportâ€¦)
-// Montants saisis en TTC : l'entreprise n'est pas assujettie Ã  la TVA.
+// D?penses - charges hors achats (loyer, salaires, ?nergie, transport...)
+// Montants saisis en TTC : l'entreprise n'est pas assujettie ? la TVA.
 // ============================================================================
 
 const EXPENSE_CATEGORIES: ExpenseCategory[] = [
@@ -1439,30 +1457,35 @@ export interface WeeklyAutoValues {
   success: boolean
   error?: string
   revenueTTC?: number
+  purchasesTTC?: number
   costOfGoodsTTC?: number
   expensesTTC?: number
   openingCashTTC?: number
   missingCostLines?: number
 }
 
-/** Valeurs calculÃ©es automatiquement pour le lundi de la semaine voulue. */
-export async function getWeeklyAutoValuesAction(weekStart: string): Promise<WeeklyAutoValues> {
+/** Valeurs calcul?es automatiquement pour la semaine ou le mois voulus. */
+export async function getWeeklyAutoValuesAction(periodStart: string): Promise<WeeklyAutoValues> {
   const user = await clean(MANAGER_ROLES)
-  if (!user) return { success: false, error: 'AccÃ¨s non autorisÃ©' }
+  if (!user) return { success: false, error: "Accès non autorisé" }
 
-  const date = new Date(weekStart)
-  if (Number.isNaN(date.getTime())) return { success: false, error: 'Date invalide' }
+  const date = new Date(periodStart)
+  if (Number.isNaN(date.getTime())) return { success: false, error: "Date invalide" }
 
-  const start = weekStartOf(date)
-  const end = new Date(start.getTime() + 7 * 86400000)
-  const [sales, expensesTTC, openingCashTTC] = await Promise.all([
-    getSalesGainBetween(start, end),
+  const activeYear = await getActiveYear()
+  const monthly = isYear2027Mode(activeYear)
+  const start = monthly ? monthStartOf(date) : weekStartOf(date)
+  const end = periodEndOf(start, monthly)
+  const [sales, expensesTTC, openingCashTTC, purchasesTTC] = await Promise.all([
+    getSalesGainBetween(start, end, { paidOnly: monthly }),
     getExpensesTotalBetween(start, end),
-    getWeeklyOpeningCash(start),
+    getWeeklyOpeningCash(start, monthly),
+    monthly ? getPurchasesTotalBetween(start, end) : Promise.resolve(0),
   ])
   return {
     success: true,
     revenueTTC: sales.revenueTTC,
+    purchasesTTC,
     costOfGoodsTTC: sales.costOfGoodsTTC,
     expensesTTC,
     openingCashTTC,
@@ -1477,7 +1500,8 @@ export async function saveWeeklyClosingAction(fd: FormData): Promise<ActionResul
   if (!parsed.ok) return { success: false, error: parsed.error }
 
   try {
-    const closing = await saveWeeklyClosing(parsed.data, user.id)
+    const activeYear = await getActiveYear()
+    const closing = await saveWeeklyClosing(parsed.data, user.id, isYear2027Mode(activeYear))
     revalidatePath('/clotures')
     revalidatePath('/finance')
     return { success: true, id: closing.id }
@@ -1490,7 +1514,8 @@ export async function closeWeeklyClosingAction(id: string): Promise<ActionResult
   const user = await clean(MANAGER_ROLES)
   if (!user) return { success: false, error: 'AccÃ¨s non autorisÃ©' }
   try {
-    await closeWeeklyClosing(id)
+    const activeYear = await getActiveYear()
+    await closeWeeklyClosing(id, isYear2027Mode(activeYear))
     revalidatePath('/clotures')
     revalidatePath('/finance')
     return { success: true }
@@ -1642,6 +1667,25 @@ export async function updatePosSaleDiscountAction(id: string, discountTTC: numbe
  * la facture liÃ©e, le chiffre d'affaires et le stock reviennent Ã  l'Ã©tat
  * antÃ©rieur. RÃ©servÃ©e aux encadrants (le chiffre d'affaires est modifiÃ©).
  */
+export async function updatePosSalePaymentAction(
+  id: string,
+  paidAmount: number,
+  status: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID',
+): Promise<ActionResult> {
+  const user = await clean(MANAGER_ROLES)
+  if (!user) return { success: false, error: "Accès non autorisé" }
+  if (!Number.isFinite(paidAmount) || paidAmount < 0) {
+    return { success: false, error: "Montant pay? invalide" }
+  }
+  try {
+    await updatePosSalePayment(id, { paidAmount, paymentStatus: status }, user.id)
+    revalidateAfterSaleChange(`/ventes-caisse/${id}`)
+    return { success: true, id }
+  } catch (e) {
+    return { success: false, error: (e as Error).message }
+  }
+}
+
 export async function cancelPosSaleAction(id: string, reason?: string): Promise<ActionResult> {
   const user = await clean(MANAGER_ROLES)
   if (!user) return { success: false, error: 'AccÃ¨s non autorisÃ©' }

@@ -11,7 +11,7 @@ import { money } from '@/lib/utils'
  * Édition de la remise globale (en DT) d'une vente en caisse depuis l'historique.
  * Le bon de livraison est recalculé côté serveur : le chiffre d'affaires, la
  * marge et le gain des ventes en caisse en tiennent compte. La facture liée
- * reste inchangée.
+ * est recalculée avec la même remise.
  *
  * `variant="row"` affiche la ligne « Remise TTC … » (détail de vente),
  * `variant="inline"` affiche la valeur + crayon (cellule du tableau).
