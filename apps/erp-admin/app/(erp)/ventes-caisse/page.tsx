@@ -148,8 +148,10 @@ export default async function VentesCaissePage({
 
   // À partir de 2027, CA et gain TTC reflètent les encaissements réels.
   const periodRevenue = Number(is2027 ? periodAgg._sum.paidAmount ?? 0 : periodAgg._sum.totalTTC ?? 0)
+  const periodTotal = Number(periodAgg._sum.totalTTC ?? 0)
   const periodCost = saleCostOfGoodsTTC(periodItems)
-  const periodGainTTC = Math.round((periodRevenue - periodCost.costTTC) * 1000) / 1000
+  const periodRevenueRatio = is2027 && periodTotal > 0 ? Math.max(0, Math.min(1, periodRevenue / periodTotal)) : 1
+  const periodGainTTC = Math.round((periodRevenue - periodCost.costTTC * periodRevenueRatio) * 1000) / 1000
 
   const now = new Date()
   const thisMonday = weekStartOf(now)
@@ -254,11 +256,14 @@ export default async function VentesCaissePage({
                 ? (sale.customer.companyName || [sale.customer.firstName, sale.customer.lastName].filter(Boolean).join(' ') || null)
                 : null
               const { costTTC, missing } = saleCostOfGoodsTTC(sale.items)
-              const marginTTC = Math.round((Number(sale.totalTTC) - costTTC) * 1000) / 1000
+              const totalTTC = Number(sale.totalTTC)
               const discountTTC = saleDiscountTTC(sale.items, sale.totalTTC)
               const grossTTC = Math.round(sale.items.reduce((s, i) => s + Number(i.lineTTC), 0) * 1000) / 1000
               const paidAmount = Number((sale as any).paidAmount ?? 0)
               const paymentStatus = String((sale as any).paymentStatus ?? 'PAID')
+              const paidRatio = is2027 && totalTTC > 0 ? Math.max(0, Math.min(1, paidAmount / totalTTC)) : 1
+              const revenueBase = is2027 ? paidAmount : totalTTC
+              const marginTTC = Math.round((revenueBase - costTTC * paidRatio) * 1000) / 1000
               return (
                 <TR key={sale.id} className={cancelled ? 'opacity-50' : undefined}>
                   <TD className="font-mono text-xs font-medium text-white/70">{sale.number}</TD>

@@ -43,7 +43,7 @@ export const CASH_SALES_WITHOUT_INVOICE = {
  * TTC. Les articles sans coût de revient renseigné ne sont pas comptés, le
  * résultat indique alors que la marge est partielle.
  */
-export async function getCostOfGoodsTTC(options?: { from?: Date; to?: Date }): Promise<{ costTTC: number; missingCostLines: number }> {
+export async function getCostOfGoodsTTC(options?: { from?: Date; to?: Date; paidOnly?: boolean }): Promise<{ costTTC: number; missingCostLines: number }> {
   const dateScopeInvoice = options?.from || options?.to ? {
     OR: [
       { validatedAt: { ...(options?.from ? { gte: options.from } : {}), ...(options?.to ? { lt: options.to } : {}) } },
@@ -61,32 +61,46 @@ export async function getCostOfGoodsTTC(options?: { from?: Date; to?: Date }): P
       where: { invoice: { status: { in: [...REVENUE_STATUSES] }, ...dateScopeInvoice } },
       select: {
         quantity: true,
-        lineTTC: true,
         taxRate: { select: { rate: true } },
         product: { select: { costPrice: true } },
+        invoice: { select: { totalTTC: true, paidAmount: true } },
       },
     }),
     db.deliveryNoteItem.findMany({
       where: { deliveryNote: { ...CASH_SALES_WITHOUT_INVOICE, ...dateScopeDelivery } },
       select: {
         quantity: true,
-        lineTTC: true,
         taxRate: { select: { rate: true } },
         product: { select: { costPrice: true } },
+        deliveryNote: { select: { totalTTC: true, paidAmount: true } },
       },
     }),
   ])
 
+  const ratio = (total: unknown, paid: unknown) => {
+    if (!options?.paidOnly) return 1
+    const t = Number(total)
+    if (t <= 0) return 0
+    return Math.max(0, Math.min(1, Number(paid ?? 0) / t))
+  }
+
   let costTTC = 0
   let missingCostLines = 0
-  for (const line of [...invoiceLines, ...cashLines]) {
+  for (const line of invoiceLines) {
+    const r = ratio(line.invoice.totalTTC, line.invoice.paidAmount)
+    if (r <= 0) continue
     const costHT = line.product?.costPrice
-    if (costHT === null || costHT === undefined) {
-      missingCostLines += 1
-      continue
-    }
+    if (costHT === null || costHT === undefined) { missingCostLines += 1; continue }
     const factor = 1 + Number(line.taxRate.rate) / 100
-    costTTC += Number(costHT) * Number(line.quantity) * factor
+    costTTC += Number(costHT) * Number(line.quantity) * factor * r
+  }
+  for (const line of cashLines) {
+    const r = ratio(line.deliveryNote.totalTTC, line.deliveryNote.paidAmount)
+    if (r <= 0) continue
+    const costHT = line.product?.costPrice
+    if (costHT === null || costHT === undefined) { missingCostLines += 1; continue }
+    const factor = 1 + Number(line.taxRate.rate) / 100
+    costTTC += Number(costHT) * Number(line.quantity) * factor * r
   }
   return { costTTC: Math.round(costTTC * 1000) / 1000, missingCostLines }
 }
@@ -167,7 +181,7 @@ export async function getFinanceSummary(options?: {
     db.creditNote.findMany({ where: { status: CreditNoteStatus.VALIDATED, ...dateScopeCredit } }),
     db.purchaseInvoice.findMany({ where: { status: PurchaseInvoiceStatus.VALIDATED, ...dateScopePurchase } }),
     getExpenseSummary({ from: options?.from, to: options?.to }),
-    getCostOfGoodsTTC({ from: options?.from, to: options?.to }),
+    getCostOfGoodsTTC({ from: options?.from, to: options?.to, paidOnly: options?.paidOnly }),
   ])
 
   const saleAmount = (t: unknown, paid: unknown) => (options?.paidOnly ? Number(paid ?? 0) : Number(t ?? 0))
@@ -286,11 +300,11 @@ export async function getSalesGainBetween(from: Date, to: Date, options?: { paid
     }),
     db.invoiceItem.findMany({
       where: { invoice: { status: { in: [...REVENUE_STATUSES] }, ...dateScope } },
-      select: { quantity: true, taxRate: { select: { rate: true } }, product: { select: { costPrice: true } } },
+      select: { quantity: true, taxRate: { select: { rate: true } }, product: { select: { costPrice: true } }, invoice: { select: { totalTTC: true, paidAmount: true } } },
     }),
     db.deliveryNoteItem.findMany({
       where: { deliveryNote: { ...CASH_SALES_WITHOUT_INVOICE, ...dateScope } },
-      select: { quantity: true, taxRate: { select: { rate: true } }, product: { select: { costPrice: true } } },
+      select: { quantity: true, taxRate: { select: { rate: true } }, product: { select: { costPrice: true } }, deliveryNote: { select: { totalTTC: true, paidAmount: true } } },
     }),
   ])
 
@@ -300,16 +314,30 @@ export async function getSalesGainBetween(from: Date, to: Date, options?: { paid
       cashSales.reduce((s, p) => s + saleAmount(p), 0),
   )
 
+  const ratio = (total: unknown, paid: unknown) => {
+    if (!options?.paidOnly) return 1
+    const t = Number(total)
+    if (t <= 0) return 0
+    return Math.max(0, Math.min(1, Number(paid ?? 0) / t))
+  }
+
   let costTTC = 0
   let missingCostLines = 0
-  for (const line of [...invoiceLines, ...cashLines]) {
+  for (const line of invoiceLines) {
+    const r = ratio(line.invoice.totalTTC, line.invoice.paidAmount)
+    if (r <= 0) continue
     const costHT = line.product?.costPrice
-    if (costHT === null || costHT === undefined) {
-      missingCostLines += 1
-      continue
-    }
+    if (costHT === null || costHT === undefined) { missingCostLines += 1; continue }
     const factor = 1 + Number(line.taxRate.rate) / 100
-    costTTC += Number(costHT) * Number(line.quantity) * factor
+    costTTC += Number(costHT) * Number(line.quantity) * factor * r
+  }
+  for (const line of cashLines) {
+    const r = ratio(line.deliveryNote.totalTTC, line.deliveryNote.paidAmount)
+    if (r <= 0) continue
+    const costHT = line.product?.costPrice
+    if (costHT === null || costHT === undefined) { missingCostLines += 1; continue }
+    const factor = 1 + Number(line.taxRate.rate) / 100
+    costTTC += Number(costHT) * Number(line.quantity) * factor * r
   }
   costTTC = round3(costTTC)
 

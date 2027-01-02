@@ -163,7 +163,7 @@ export async function getMarginKpi(options?: { year?: number; paidOnly?: boolean
   const [invoices, cashSales, cost] = await Promise.all([
     db.invoice.findMany({ where: { status: { in: [...REVENUE_STATUSES] }, ...dateScopeInvoice }, select: { totalTTC: true, paidAmount: true } }),
     db.deliveryNote.findMany({ where: { ...CASH_SALES_WITHOUT_INVOICE, ...dateScopeDelivery }, select: { totalTTC: true, paidAmount: true } }),
-    getCostOfGoodsTTC({ from: y?.start, to: y?.end }),
+    getCostOfGoodsTTC({ from: y?.start, to: y?.end, paidOnly: options?.paidOnly }),
   ])
   const saleAmount = (t: unknown, paid: unknown) => (options?.paidOnly ? Number(paid ?? 0) : Number(t ?? 0))
   const revenueTTC =

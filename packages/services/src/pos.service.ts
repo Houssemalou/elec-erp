@@ -419,16 +419,17 @@ export async function restorePosSale(id: string, userId: string) {
       quantity += Number(item.quantity)
     }
 
+    const restoredTotal = Number(sale.totalTTC)
+    const restoredPaid = sale.invoice
+      ? Math.max(0, Math.min(restoredTotal, Number(sale.invoice.paidAmount)))
+      : restoredTotal
+    const restoredPaymentStatus =
+      restoredPaid >= restoredTotal - 0.001 ? 'PAID' : restoredPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID'
+
     let invoiceStatus: InvoiceStatus | null = null
     if (sale.invoice && sale.invoice.status === InvoiceStatus.CANCELLED) {
-      const total = Number(sale.invoice.totalTTC)
-      const paid = Number(sale.invoice.paidAmount)
       const status =
-        total > 0 && paid >= total
-          ? InvoiceStatus.PAID
-          : paid > 0
-            ? InvoiceStatus.PARTIALLY_PAID
-            : InvoiceStatus.VALIDATED
+        restoredPaymentStatus === 'PARTIALLY_PAID' ? InvoiceStatus.PARTIALLY_PAID : InvoiceStatus.VALIDATED
       const inv = await tx.invoice.update({ where: { id: sale.invoice.id }, data: { status } })
       invoiceStatus = inv.status
     }
@@ -440,8 +441,8 @@ export async function restorePosSale(id: string, userId: string) {
       where: { id },
       data: {
         status: DeliveryNoteStatus.VALIDATED,
-        paidAmount: toDecimalString(Number(sale.totalTTC)),
-        paymentStatus: 'PAID' as any,
+        paidAmount: toDecimalString(restoredPaid),
+        paymentStatus: restoredPaymentStatus as any,
         notes: cleanedNotes,
       },
     })
@@ -594,18 +595,18 @@ export async function updatePosSalePayment(
   _userId: string,
 ): Promise<{ paidAmount: number; paymentStatus: string }> {
   return db.$transaction(async (tx) => {
-    const sale = await tx.deliveryNote.findUnique({ where: { id } })
+    const sale = await tx.deliveryNote.findUnique({ where: { id }, include: { invoice: true } })
     if (!sale) throw new Error('Vente en caisse introuvable')
     if (sale.source !== DeliveryNoteSource.POS) {
       throw new Error("Ce bon de livraison ne provient pas d'une vente en caisse")
     }
     if (sale.status === DeliveryNoteStatus.CANCELLED) {
-      throw new Error("Impossible de modifier le paiement d'une vente annul?e")
+      throw new Error("Impossible de modifier le paiement d'une vente annulée")
     }
     const total = Number(sale.totalTTC)
     const paid = Math.max(0, Math.round(input.paidAmount * 1000) / 1000)
     if (paid > total + 0.001) {
-      throw new Error(`Le montant pay? d?passe le total TTC (${total.toFixed(3)} DT)`)
+      throw new Error(`Le montant payé dépasse le total TTC (${total.toFixed(3)} DT)`)
     }
     const status =
       paid >= total - 0.001
@@ -617,6 +618,15 @@ export async function updatePosSalePayment(
       where: { id },
       data: { paidAmount: toDecimalString(paid), paymentStatus: status as any },
     })
+    if (sale.invoice) {
+      await tx.invoice.update({
+        where: { id: sale.invoice.id },
+        data: {
+          paidAmount: toDecimalString(paid),
+          status: status === 'PARTIALLY_PAID' ? InvoiceStatus.PARTIALLY_PAID : InvoiceStatus.VALIDATED,
+        },
+      })
+    }
     return { paidAmount: Number(updated.paidAmount), paymentStatus: String(updated.paymentStatus) }
   })
 }

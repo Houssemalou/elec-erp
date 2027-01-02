@@ -208,6 +208,8 @@ function revalidateAfterSaleChange(extraPath?: string) {
   revalidatePath('/stock')
   revalidatePath('/dashboard')
   revalidatePath('/finance')
+  revalidatePath('/tresorerie')
+  revalidatePath('/clotures')
   if (extraPath) revalidatePath(extraPath)
 }
 
@@ -1675,7 +1677,7 @@ export async function updatePosSalePaymentAction(
   const user = await clean(MANAGER_ROLES)
   if (!user) return { success: false, error: "Accès non autorisé" }
   if (!Number.isFinite(paidAmount) || paidAmount < 0) {
-    return { success: false, error: "Montant pay? invalide" }
+    return { success: false, error: "Montant payé invalide" }
   }
   try {
     await updatePosSalePayment(id, { paidAmount, paymentStatus: status }, user.id)
